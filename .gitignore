@@ -2,5 +2,6 @@ node_modules/
 main.js
 *.js.map
 _doc/
+AGENTS.md
 .DS_Store
 data.json
