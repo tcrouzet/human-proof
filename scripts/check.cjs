@@ -1,0 +1,75 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const { readFileSync, writeFileSync, mkdtempSync, rmSync } = require('node:fs');
+const { execFileSync } = require('node:child_process');
+const { tmpdir } = require('node:os');
+const path = require('node:path');
+
+const root = path.resolve(__dirname, '..');
+const readJson = file => JSON.parse(readFileSync(path.join(root, file), 'utf8'));
+
+test('Package, manifest and compatibility versions agree', () => {
+  const pkg = readJson('package.json');
+  const manifest = readJson('manifest.json');
+  assert.equal(manifest.id, pkg.name);
+  assert.match(manifest.version, /^\d+\.\d+\.\d+$/);
+  assert.equal(manifest.version, pkg.version);
+  assert.equal(readJson('versions.json')[pkg.version], manifest.minAppVersion);
+});
+
+test('Version bump preserves metadata and previous compatibility entries', () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'human-proof-version-'));
+  try {
+    const manifest = { ...readJson('manifest.json'), version: '0.0.1' };
+    const versions = { '0.0.1': manifest.minAppVersion };
+    for (const [file, data] of Object.entries({
+      'package.json': { version: '0.0.2' },
+      'manifest.json': manifest,
+      'versions.json': versions
+    })) writeFileSync(path.join(directory, file), JSON.stringify(data));
+
+    execFileSync(process.execPath, [path.join(__dirname, 'version-bump.cjs')], { cwd: directory });
+    assert.deepEqual(JSON.parse(readFileSync(path.join(directory, 'manifest.json'), 'utf8')), {
+      ...manifest, version: '0.0.2'
+    });
+    assert.deepEqual(JSON.parse(readFileSync(path.join(directory, 'versions.json'), 'utf8')), {
+      ...versions, '0.0.2': manifest.minAppVersion
+    });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('Shell scripts have valid Bash syntax', () => {
+  for (const script of ['build.sh', 'git.sh', 'release.sh']) {
+    execFileSync('bash', ['-n', path.join(root, script)]);
+  }
+});
+
+test('English and French catalogs agree on keys and parameters, with regional language fallback', () => {
+  const en = readJson('locales/en.json'), fr = readJson('locales/fr.json');
+  const placeholders = value => [...new Set(value.match(/\{\w+\}/g) || [])].sort();
+  assert.deepEqual(Object.keys(fr).sort(), Object.keys(en).sort());
+  const { t, setLocale, getLocale, resolveLocale } = require('./recording-fixture.cjs');
+  const previous = getLocale();
+  try {
+    assert.equal(resolveLocale('FR_fr'), 'fr');
+    assert.equal(resolveLocale('fr-CA'), 'fr');
+    assert.equal(resolveLocale('de-DE'), 'en');
+    assert.equal(resolveLocale('__proto__'), 'en');
+    for (const key of Object.keys(en)) {
+      assert.ok(en[key].trim() && fr[key].trim(), key);
+      assert.deepEqual(placeholders(en[key]), placeholders(fr[key]), key);
+      for (const [locale, catalog] of [['en', en], ['fr', fr]]) {
+        setLocale(locale);
+        const values = Object.fromEntries(placeholders(catalog[key]).map(value => [value.slice(1, -1), 'VALUE']));
+        assert.equal(t(key, values), catalog[key].replace(/\{\w+\}/g, 'VALUE'));
+      }
+    }
+    setLocale('en');
+    assert.throws(() => t('analysisTitle'), /Missing translation parameter: path/);
+    assert.equal(t('ime'), 'Composition input (IME)');
+    setLocale('fr');
+    assert.equal(t('ime'), 'Saisie par composition (IME)');
+  } finally { setLocale(previous); }
+});

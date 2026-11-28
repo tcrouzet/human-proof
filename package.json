@@ -1,0 +1,26 @@
+{
+  "name": "human-proof",
+  "version": "0.0.1",
+  "description": "Writing process history and provenance for Obsidian.",
+  "private": true,
+  "main": "main.js",
+  "scripts": {
+    "dev": "node scripts/toolbox.cjs && node scripts/build.cjs",
+    "typecheck": "tsc --noEmit --skipLibCheck",
+    "test": "node --test scripts/check.cjs scripts/recording.cjs",
+    "bench": "node scripts/benchmark.cjs",
+    "build": "node scripts/toolbox.cjs && npm run typecheck && node scripts/build.cjs production",
+    "version": "node scripts/version-bump.cjs"
+  },
+  "author": "Thierry Crouzet",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tcrouzet/human-proof.git"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.5",
+    "obsidian": "1.14.4",
+    "typescript": "5.9.3"
+  }
+}

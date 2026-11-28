@@ -1,0 +1,177 @@
+.vertical-tab-nav-item[data-setting-id="human-proof"] .vertical-tab-nav-item-icon {
+  display: flex;
+}
+
+.human-proof-replay {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-2);
+}
+
+.human-proof-replay-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--size-4-2);
+}
+
+.human-proof-replay-controls input[type="range"] {
+  flex: 1;
+  min-width: 100px;
+}
+
+.human-proof-replay-document {
+  flex: 1;
+  min-height: 0;
+}
+
+.human-proof-replay-document .cm-editor {
+  height: 100%;
+}
+
+.human-proof-replay-document .cm-scroller {
+  overflow: auto;
+  font-family: var(--font-monospace);
+}
+
+.human-proof-replay-document .human-proof-doomed {
+  background-color: color-mix(in srgb, var(--human-proof-doomed-color, #ffea00) 35%, transparent);
+  border-radius: 2px;
+}
+
+.human-proof-analysis table {
+  width: 100%;
+}
+
+.human-proof-analysis th {
+  text-align: left;
+  font-weight: var(--font-normal);
+}
+
+.human-proof-analysis td {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.human-proof-timeline {
+  margin-block: var(--size-4-4);
+}
+
+.human-proof-timeline h4 {
+  margin-block: var(--size-4-2) var(--size-4-1);
+}
+
+.human-proof-timeline-plot {
+  display: grid;
+  grid-template-columns: 8ch minmax(0, 1fr);
+  column-gap: var(--size-4-2);
+  font-size: var(--font-ui-small);
+}
+
+.human-proof-timeline-scale {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: end;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.human-proof-timeline-plot svg {
+  display: block;
+  width: 100%;
+  height: 6em;
+  cursor: crosshair;
+}
+
+.human-proof-timeline-length {
+  --human-proof-plot-color: var(--text-accent);
+}
+
+.human-proof-timeline-speed {
+  --human-proof-plot-color: var(--text-normal);
+}
+
+.human-proof-timeline-plot path,
+.human-proof-timeline-guide {
+  vector-effect: non-scaling-stroke;
+  fill: none;
+}
+
+.human-proof-timeline-grid {
+  stroke: var(--background-modifier-border);
+}
+
+.human-proof-timeline-reference {
+  stroke: var(--text-accent);
+  stroke-dasharray: var(--human-proof-reference-dash, none);
+}
+
+.human-proof-timeline-reference.is-mean {
+  --human-proof-reference-dash: 6 4;
+  --human-proof-reference-style: dashed;
+}
+
+.human-proof-timeline-reference.is-median {
+  --human-proof-reference-dash: 1 3;
+  --human-proof-reference-style: dotted;
+}
+
+.human-proof-timeline-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--size-4-1) var(--size-4-4);
+  margin-block-start: var(--size-4-2);
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.human-proof-timeline-legend span::before {
+  content: "";
+  display: inline-block;
+  width: 2em;
+  margin-inline-end: var(--size-4-1);
+  border-block-start: 2px var(--human-proof-reference-style, solid) var(--text-accent);
+  vertical-align: middle;
+}
+
+.human-proof-timeline-data {
+  stroke: var(--human-proof-plot-color);
+  stroke-linecap: round;
+  stroke-width: 1.5;
+}
+
+.human-proof-timeline-guide {
+  stroke: var(--text-faint);
+}
+
+.human-proof-timeline-dot {
+  fill: var(--human-proof-plot-color);
+}
+
+.human-proof-timeline input[type="range"] {
+  box-sizing: border-box;
+  width: 100%;
+  margin-inline: 0;
+}
+
+.human-proof-timeline output {
+  display: block;
+  margin-block: var(--size-4-2);
+}
+
+.human-proof-timeline-caption {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.human-proof-timeline-time {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--size-4-2);
+  margin-inline-start: calc(8ch + var(--size-4-2));
+  margin-block-start: var(--size-4-1);
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}

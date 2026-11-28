@@ -1,0 +1,90 @@
+import { t } from './i18n';
+import { Text } from '@codemirror/state';
+
+export type Change = [position: number, deleted: string, inserted: string];
+export type JournalRow =
+  | [2, wallTime: number, text: string, keyboardChecked?: 1]
+  | ['=', wallTime: number, text: string, keyboardChecked?: 1]
+  | ['@', wallTime: number, keyboardChecked?: 1]
+  | ['+', delay: number, position: number, text: string, intervals?: number[]]
+  | ['c', delay: number, ranges: [number, number][]]
+  | ['t' | 'p' | 'x' | 'u' | 'r' | 'i' | 'd' | 'b' | 'f' | 'o' | 'm' | 'a' | 'e', delay: number, changes: Change[], userEvent?: string];
+
+export const eventCodes: Record<string, Exclude<JournalRow[0], 2 | '=' | '@' | '+' | 'c'>> = {
+  'input.type': 't', 'input.paste': 'p', 'delete.cut': 'x', undo: 'u', redo: 'r',
+  'input.type.compose': 'i', delete: 'd', 'delete.backward': 'b', 'delete.forward': 'f',
+  'input.drop': 'o', 'move.drop': 'm', 'input.complete': 'a'
+};
+const editCodes = new Set<string>(Object.values(eventCodes));
+
+// Group only individual code points, so each preserved interval maps to one transaction.
+export function encodeRows(rows: JournalRow[]): string {
+  const grouped: JournalRow[] = [];
+  for (const row of rows) {
+    const previous = grouped[grouped.length - 1];
+    if (row[0] === '+' && previous?.[0] === '+' && row[2] === previous[2] + previous[3].length) {
+      previous[3] += row[3];
+      (previous[4] ??= []).push(row[1], ...(row[4] ?? []));
+    } else if (row[0] === '+') {
+      grouped.push(row[4] ? ['+', row[1], row[2], row[3], [...row[4]]] : [...row]);
+    } else grouped.push(row);
+  }
+  return grouped.map(row => JSON.stringify(row) + '\n').join('');
+}
+
+export function reconstructJournal(source: string, visit?: (row: JournalRow, before: Text) => void): { text: string; events: number; incompleteTail: boolean } {
+  const lines = source.split('\n');
+  const incompleteTail = !!lines.pop();
+  let text = Text.empty, events = 0;
+  const integer = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+  for (const line of lines) {
+    const row: unknown = JSON.parse(line);
+    if (!Array.isArray(row) || row.length < 2 || !integer(row[1]) || (!events && row[0] !== 2)) {
+      throw new Error(t('invalidInitialDelay'));
+    }
+    const code = row[0];
+    const before = text;
+    if (code === 2 || code === '=') {
+      if ((row.length !== 3 && !(row.length === 4 && row[3] === 1)) || typeof row[2] !== 'string'
+        || (code === 2 && events !== 0)) throw new Error(t('invalidInitialState'));
+      text = Text.of(row[2].split('\n'));
+    } else if (code === '@') {
+      if (row.length !== 2 && !(row.length === 3 && row[2] === 1)) throw new Error(t('invalidResume'));
+    } else if (code === '+') {
+      if (row.length < 4 || row.length > 5 || !integer(row[2]) || row[2] > text.length || typeof row[3] !== 'string' || !row[3]) {
+        throw new Error(t('invalidInsertion'));
+      }
+      const count = Array.from(row[3]).length;
+      if (row[4] !== undefined ? !Array.isArray(row[4]) || row[4].length !== count - 1 || !row[4].every(integer) : count !== 1) {
+        throw new Error(t('invalidTypingIntervals'));
+      }
+      text = text.replace(row[2], row[2], Text.of(row[3].split('\n')));
+      events += count - 1;
+    } else if (code === 'c') {
+      if (row.length !== 3 || !Array.isArray(row[2]) || !row[2].length || !row[2].every((range: unknown) =>
+        Array.isArray(range) && range.length === 2 && range.every(value => integer(value) && value <= text.length))) {
+        throw new Error(t('invalidCopySelection'));
+      }
+    } else {
+      if (typeof code !== 'string' || !editCodes.has(code) && code !== 'e'
+        || row.length < 3 || row.length > 4 || (row.length === 4 && (code !== 'e' || typeof row[3] !== 'string'))
+        || !Array.isArray(row[2]) || !row[2].length) throw new Error(t('invalidEvent'));
+      let previousEnd = 0;
+      for (const change of row[2]) {
+        if (!Array.isArray(change) || change.length !== 3 || !integer(change[0]) || change[0] < previousEnd
+          || typeof change[1] !== 'string' || typeof change[2] !== 'string'
+          || change[0] + change[1].length > text.length || text.sliceString(change[0], change[0] + change[1].length) !== change[1]) {
+          throw new Error(t('invalidChangeRange'));
+        }
+        previousEnd = change[0] + change[1].length;
+      }
+      for (const [position, deleted, inserted] of [...row[2]].reverse() as Change[]) {
+        text = text.replace(position, position + deleted.length, Text.of(inserted.split('\n')));
+      }
+    }
+    events++;
+    visit?.(row as JournalRow, before);
+  }
+  if (!events) throw new Error(t('missingInitialState'));
+  return { text: text.toString(), events, incompleteTail };
+}
