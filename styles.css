@@ -2,9 +2,9 @@
   display: flex;
 }
 
-.nav-files-container :is(.nav-file-title, .nav-folder-title)::after {
+.nav-files-container :is(.nav-file-title, .nav-folder-title).human-proof-tracked::after {
   content: '';
-  display: var(--human-proof-follow-marker, none);
+  display: inline-block;
   inline-size: 6px;
   block-size: 6px;
   flex: none;

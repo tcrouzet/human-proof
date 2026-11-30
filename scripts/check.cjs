@@ -47,7 +47,7 @@ test('Shell scripts have valid Bash syntax', () => {
 });
 
 test('An excluded folder blocks its entire branch, including individually tracked descendants', () => {
-  const { tracksPath, setPathTracking, excludedByFolder } = require('./recording-fixture.cjs');
+  const { tracksPath, setPathTracking, excludedByFolder, trackingMarkerPaths } = require('./recording-fixture.cjs');
   const rules = new Map([['Articles', true], ['Articles/Drafts/Final.md', true], ['Articles/Drafts/Private.md', false]]);
   const stopped = setPathTracking(rules, 'Articles/Drafts', false);
   assert.equal(tracksPath(stopped, 'Articles/Published.md'), true);
@@ -58,6 +58,9 @@ test('An excluded folder blocks its entire branch, including individually tracke
   assert.equal(excludedByFolder(stopped, 'Articles/Drafts'), false);
   assert.deepEqual(setPathTracking(stopped, 'Articles/Drafts', true), rules);
   assert.equal(tracksPath(setPathTracking(new Map([['Book/Chapter.md', true]]), 'Book', false), 'Book/Chapter.md'), false);
+  const explicit = new Map([...stopped, ['Carnet/Note "A".md', true], ['_Brouillons', true]]);
+  const filters = { paths: new Set(), prefixes: ['_'] };
+  assert.deepEqual(trackingMarkerPaths(explicit, filters), new Set(['Articles', 'Carnet/Note "A".md']));
 });
 
 test('Settings exclusions match exact file paths, whole folders and prefixes of each path component', () => {

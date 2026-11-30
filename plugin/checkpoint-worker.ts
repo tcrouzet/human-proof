@@ -13,7 +13,7 @@ const scope = self as unknown as {
   postMessage: (result: ManifestResult, transfer?: ArrayBuffer[]) => void;
 };
 
-scope.onmessage = async ({ data }) => {
+async function respond(data: ManifestRequest): Promise<void> {
   try {
     const { journal, previous, locale } = data;
     setLocale(locale);
@@ -28,4 +28,6 @@ scope.onmessage = async ({ data }) => {
   } catch (error) {
     scope.postMessage({ error: error instanceof Error ? error.message : String(error) });
   }
-};
+}
+
+scope.onmessage = ({ data }) => { void respond(data); };

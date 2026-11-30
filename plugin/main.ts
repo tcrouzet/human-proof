@@ -11,16 +11,19 @@ import { CheckpointStore } from './checkpoint-store';
 import { CheckpointSender, validTimestampInterval } from './checkpoint-sender';
 import { CheckpointVerifier } from './checkpoint-verifier';
 import { CheckpointView, checkpointViewType } from './checkpoint-view';
-import { excludedByFolder, excludesPath, explorerTrackingCSS, setPathTracking, tracksPath, type CaptureExclusions } from './tracking';
+import { excludedByFolder, excludesPath, setPathTracking, trackingMarkerPaths, tracksPath, type CaptureExclusions } from './tracking';
 
 const hexColor = /^#[0-9a-f]{6}$/i;
+const explorerRow = '.nav-folder-title[data-path], .nav-file-title[data-path$=".md" i]';
+const markerClass = 'human-proof-tracked';
+const markerColor = '--human-proof-follow-color';
 
 export default class HumanProofPlugin extends Plugin {
   recorder?: Recorder;
   private trackingRules = new Map<string, boolean>();
   exclusions: CaptureExclusions = { paths: new Set(), prefixes: [] };
-  private trackingStyles = new Map<Document, HTMLStyleElement>();
-  private trackingCSS = '';
+  private trackingExplorers = new Map<HTMLElement, MutationObserver>();
+  private markerPaths = new Set<string>();
   private trackingFrame: number | undefined;
   trackingMarkerColor?: string;
   private settingsWrite: Promise<void> = Promise.resolve();
@@ -118,18 +121,21 @@ export default class HumanProofPlugin extends Plugin {
     this.addCommand({ id: 'list-checkpoints', name: t('checkpoints'), callback: () => {
       void this.openView(checkpointViewType, '').catch(error => new Notice(String(error)));
     } });
-    this.refreshTrackingStyles();
-    this.addTrackingStyle(document);
-    this.app.workspace.iterateAllLeaves(leaf => this.addTrackingStyle(leaf.view.containerEl.ownerDocument));
-    this.registerEvent(this.app.workspace.on('window-open', (_window, win) => this.addTrackingStyle(win.document)));
+    this.markerPaths = trackingMarkerPaths(this.trackingRules, this.exclusions);
+    let active = true;
+    const syncExplorers = () => { if (active) this.syncTrackingExplorers(); };
+    this.app.workspace.onLayoutReady(syncExplorers);
+    this.registerEvent(this.app.workspace.on('layout-change', syncExplorers));
+    this.registerEvent(this.app.workspace.on('window-open', syncExplorers));
     this.registerEvent(this.app.workspace.on('window-close', (_window, win) => {
-      this.trackingStyles.get(win.document)?.remove();
-      this.trackingStyles.delete(win.document);
+      for (const root of this.trackingExplorers.keys()) {
+        if (root.ownerDocument === win.document) this.clearTrackingExplorer(root);
+      }
     }));
     this.register(() => {
+      active = false;
       if (this.trackingFrame !== undefined) window.cancelAnimationFrame(this.trackingFrame);
-      for (const element of this.trackingStyles.values()) element.remove();
-      this.trackingStyles.clear();
+      for (const root of this.trackingExplorers.keys()) this.clearTrackingExplorer(root);
     });
 
     this.addCommand({ id: 'flush-history', name: t('flushHistory'), callback: () => { void this.recorder?.flush().catch(error => this.report(error)); } });
@@ -239,24 +245,49 @@ export default class HumanProofPlugin extends Plugin {
     if (rules || paths) void this.updateTracking(rules ?? this.trackingRules, paths ? { ...this.exclusions, paths } : this.exclusions).catch(error => this.report(error));
   }
 
-  private addTrackingStyle(doc: Document): void {
-    if (this.trackingStyles.has(doc)) return;
-    const element = doc.head.createEl('style', { text: this.trackingCSS });
-    this.trackingStyles.set(doc, element);
+  private markExplorerRow(row: Element): void {
+    row.classList.toggle(markerClass, row.matches(explorerRow) && this.markerPaths.has(row.getAttribute('data-path') ?? ''));
   }
 
-  private refreshTrackingStyles(): void {
-    this.trackingCSS = explorerTrackingCSS(this.trackingRules, this.exclusions);
-    if (this.trackingMarkerColor) {
-      this.trackingCSS += `\n.nav-files-container { --human-proof-follow-color: ${this.trackingMarkerColor}; }`;
+  private clearTrackingExplorer(root: HTMLElement): void {
+    this.trackingExplorers.get(root)?.disconnect();
+    this.trackingExplorers.delete(root);
+    root.style.removeProperty(markerColor);
+    root.querySelectorAll(`.${markerClass}`).forEach(row => row.classList.remove(markerClass));
+  }
+
+  private syncTrackingExplorers(refresh = false): void {
+    const roots = new Set(this.markerPaths.size
+      ? this.app.workspace.getLeavesOfType('file-explorer').map(leaf => leaf.view.containerEl)
+      : []);
+    for (const root of this.trackingExplorers.keys()) {
+      if (!roots.has(root)) this.clearTrackingExplorer(root);
     }
-    for (const element of this.trackingStyles.values()) element.textContent = this.trackingCSS;
+    for (const root of roots) {
+      if (!this.trackingExplorers.has(root)) {
+        const observer = new MutationObserver(records => {
+          for (const record of records) {
+            if (record.type === 'attributes' && record.target.instanceOf(Element)) this.markExplorerRow(record.target);
+            for (const node of Array.from(record.addedNodes)) {
+              if (!node.instanceOf(Element)) continue;
+              if (node.matches(explorerRow)) this.markExplorerRow(node);
+              node.querySelectorAll(explorerRow).forEach(row => this.markExplorerRow(row));
+            }
+          }
+        });
+        observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-path'] });
+        this.trackingExplorers.set(root, observer);
+      } else if (!refresh) continue;
+      root.setCssProps({ [markerColor]: this.trackingMarkerColor ?? '' });
+      root.querySelectorAll(explorerRow).forEach(row => this.markExplorerRow(row));
+    }
   }
 
-  private scheduleTrackingStyles(): void {
+  private scheduleTrackingMarkers(): void {
     this.trackingFrame ??= window.requestAnimationFrame(() => {
       this.trackingFrame = undefined;
-      this.refreshTrackingStyles();
+      this.markerPaths = trackingMarkerPaths(this.trackingRules, this.exclusions);
+      this.syncTrackingExplorers(true);
     });
   }
 
@@ -264,7 +295,7 @@ export default class HumanProofPlugin extends Plugin {
     this.trackingRules = rules;
     this.exclusions = exclusions;
     this.recorder?.restrict(path => this.isTracked(path));
-    this.scheduleTrackingStyles();
+    this.scheduleTrackingMarkers();
   }
 
   private async updateTracking(rules: Map<string, boolean>, exclusions = this.exclusions): Promise<void> {
@@ -278,7 +309,7 @@ export default class HumanProofPlugin extends Plugin {
     }
   }
 
-  private validPrefix(prefix: unknown): prefix is string {
+  private validPrefix(this: void, prefix: unknown): prefix is string {
     return typeof prefix === 'string' && prefix.length > 0 && !/[/\\]/.test(prefix) && !containsControlCharacter(prefix);
   }
 
@@ -305,12 +336,12 @@ export default class HumanProofPlugin extends Plugin {
     if (color !== undefined && !hexColor.test(color)) throw new RangeError(t('invalidTrackingMarkerColor'));
     const previous = this.trackingMarkerColor;
     this.trackingMarkerColor = color;
-    this.scheduleTrackingStyles();
+    this.scheduleTrackingMarkers();
     try { await this.saveSettings(); }
     catch (error) {
       if (this.trackingMarkerColor === color) {
         this.trackingMarkerColor = previous;
-        this.scheduleTrackingStyles();
+        this.scheduleTrackingMarkers();
       }
       throw error;
     }

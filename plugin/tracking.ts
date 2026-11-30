@@ -29,16 +29,15 @@ export function setPathTracking(rules: ReadonlyMap<string, boolean>, path: strin
   return updated;
 }
 
-export function explorerTrackingCSS(rules: ReadonlyMap<string, boolean>, filters: CaptureExclusions): string {
-  const rows = '.nav-files-container :is(.nav-folder-title, .nav-file-title[data-path$=".md" i])';
-  const markers: string[] = [];
+export function trackingMarkerPaths(rules: ReadonlyMap<string, boolean>, filters: CaptureExclusions): Set<string> {
+  const markers = new Set<string>();
   for (const [path, enabled] of rules) {
     if (!enabled || excludesPath(filters, path)) continue;
     const separator = path.lastIndexOf('/');
     if (separator >= 0 && trackingRule(rules, path.slice(0, separator)) !== undefined) continue;
-    markers.push(`${rows}[data-path="${CSS.escape(path)}"] { --human-proof-follow-marker: inline-block; }`);
+    markers.add(path);
   }
-  return markers.join('\n');
+  return markers;
 }
 export interface CaptureExclusions {
   paths: ReadonlySet<string>;
