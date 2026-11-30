@@ -1,6 +1,6 @@
 import { t, getLocale } from './i18n';
 import { Notice, PluginSettingTab, type Setting, type SettingDefinitionItem } from 'obsidian';
-import { FolderSuggest } from './obsidian-toolbox/src/ui/folder-picker';
+import { maxTimestampIntervalMinutes } from './checkpoint-sender';
 import type HumanProofPlugin from './main';
 
 export class HumanProofSettings extends PluginSettingTab {
@@ -15,27 +15,29 @@ export class HumanProofSettings extends PluginSettingTab {
       type: 'group',
       heading: t('recordingHeading'),
       items: [{
-        name: t('trackedFolders'),
-        desc: t('trackedFoldersHelp'),
-        render: setting => {
-          setting.addButton(button => button.setButtonText(t('addFolder')).onClick(() => {
-            new FolderSuggest(owner.app, folder => {
-              void owner.setTrackedFolders([...owner.trackedFolders, folder.path]).then(() => this.update())
-                .catch(error => new Notice(error instanceof Error ? error.message : String(error)));
-            }, { root: t('vaultRoot'), chooseLocation: t('chooseTrackedFolder') },
-            folder => owner.canTrackFolder(folder.path) && !owner.trackedFolders.includes(folder.path)).open();
-          }));
-        }
-      }, ...owner.trackedFolders.map(folder => ({
-        name: folder,
-        render: (setting: Setting) => {
-          setting.addButton(button => button.setButtonText(t('remove')).onClick(() => {
-            void owner.setTrackedFolders(owner.trackedFolders.filter(current => current !== folder)).then(() => this.update())
-              .catch(error => new Notice(error instanceof Error ? error.message : String(error)));
-          }));
-        }
-      })), {
         name: t('status'), desc: owner.status()
+      }, {
+        name: t('trackingMarkerColor'),
+        render: setting => {
+          const color = owner.trackingMarkerColor;
+          setting.addDropdown(dropdown => dropdown.addOption('theme', t('themeAccentColor'))
+            .addOption('custom', t('customColor')).setValue(color ? 'custom' : 'theme').onChange(mode => {
+              void owner.setTrackingMarkerColor(mode === 'custom' ? '#d74d4d' : undefined)
+                .catch(error => new Notice(String(error))).finally(() => this.update());
+            }));
+          if (color) setting.addColorPicker(picker => picker.setValue(color).onChange(value => {
+            void owner.setTrackingMarkerColor(value).catch(error => {
+              new Notice(String(error));
+              picker.setValue(owner.trackingMarkerColor ?? color);
+            });
+          }));
+        }
+      }, {
+        name: t('excludedPaths'), desc: t('excludedPathsHelp'),
+        render: setting => this.renderExclusionList(setting, 'paths')
+      }, {
+        name: t('excludedPrefixes'), desc: t('excludedPrefixesHelp'),
+        render: setting => this.renderExclusionList(setting, 'prefixes')
       }, ...(recorder ? [{
         name: t('diagnostics'),
         desc: t('diagnosticsSummary', {
@@ -44,6 +46,37 @@ export class HumanProofSettings extends PluginSettingTab {
         }),
         render: (setting: Setting) => {
           setting.addButton(button => button.setButtonText(t('refresh')).onClick(() => this.update()));
+        }
+      }] : [])]
+    }, {
+      type: 'group',
+      heading: t('timestampSettings'),
+      items: [{
+        name: t('timestampMode'),
+        render: setting => {
+          setting.addDropdown(dropdown => dropdown.addOption('manual', t('timestampManual'))
+            .addOption('automatic', t('timestampAutomatic')).setValue(owner.timestampMode).onChange(mode => {
+              void owner.setTimestamping(mode === 'automatic' ? 'automatic' : 'manual', owner.timestampIntervalMinutes)
+                .catch(error => new Notice(String(error))).finally(() => this.update());
+            }));
+        }
+      }, ...(owner.timestampMode === 'automatic' ? [{
+        name: t('timestampInterval'), desc: t('timestampIntervalHelp'),
+        render: (setting: Setting) => {
+          setting.addText(input => {
+            input.setValue(String(owner.timestampIntervalMinutes));
+            input.inputEl.type = 'number';
+            input.inputEl.min = '1';
+            input.inputEl.max = String(maxTimestampIntervalMinutes);
+            input.inputEl.step = '1';
+            input.inputEl.setAttribute('aria-label', t('timestampInterval'));
+            input.inputEl.addEventListener('change', () => {
+              void owner.setTimestamping(owner.timestampMode, input.inputEl.valueAsNumber).catch(error => {
+                new Notice(error instanceof Error ? error.message : String(error));
+                input.setValue(String(owner.timestampIntervalMinutes));
+              });
+            });
+          });
         }
       }] : [])]
     }, {
@@ -84,5 +117,20 @@ export class HumanProofSettings extends PluginSettingTab {
         }
       }]
     }];
+  }
+
+  private renderExclusionList(setting: Setting, kind: 'paths' | 'prefixes'): void {
+    const value = () => [...this.owner.exclusions[kind]].join('\n');
+    setting.addTextArea(input => {
+      input.setValue(value());
+      input.inputEl.rows = 3;
+      input.inputEl.setAttribute('aria-label', t(kind === 'paths' ? 'excludedPaths' : 'excludedPrefixes'));
+      input.inputEl.addEventListener('change', () => {
+        void this.owner.setExclusions(kind, input.getValue()).then(() => input.setValue(value())).catch(error => {
+          new Notice(String(error));
+          input.setValue(value());
+        });
+      });
+    });
   }
 }

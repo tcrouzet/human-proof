@@ -12,27 +12,17 @@ export function showTimeline(parent: HTMLElement, windows: TimelineWindow[], dur
   const y = (value: number, max: number, min = 0) => 96 - 92 * ((value - min) / (max - min));
   const figure = parent.createEl('section', { cls: 'human-proof-timeline', attr: { 'aria-label': t('timelineTitle') } });
   figure.createEl('h3', { text: t('timelineTitle') });
-  const svgNode = <K extends keyof SVGElementTagNameMap>(svg: SVGSVGElement, tag: K, attrs: Record<string, string | number>) => {
-    const node = svg.ownerDocument.createElementNS('http://www.w3.org/2000/svg', tag);
-    for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, String(value));
-    svg.appendChild(node);
-    return node;
-  };
   const plot = (title: string, kind: string, min: number, max: number, path: string) => {
     figure.createEl('h4', { text: title });
     const row = figure.createDiv({ cls: `human-proof-timeline-plot ${kind}` });
     const scale = row.createDiv({ cls: 'human-proof-timeline-scale', attr: { 'aria-hidden': 'true' } });
     scale.createSpan({ text: number.format(max) });
     scale.createSpan({ text: number.format(min) });
-    const svg = row.ownerDocument.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('viewBox', '0 0 1000 100');
-    svg.setAttribute('preserveAspectRatio', 'none');
-    svg.setAttribute('aria-hidden', 'true');
-    row.appendChild(svg);
-    svgNode(svg, 'path', { d: 'M4 4H996 M4 96H996', class: 'human-proof-timeline-grid' });
-    svgNode(svg, 'path', { d: path, class: 'human-proof-timeline-data' });
-    const guide = svgNode(svg, 'line', { y1: 4, y2: 96, class: 'human-proof-timeline-guide' });
-    const dot = svgNode(svg, 'ellipse', { rx: 4, ry: 3, class: 'human-proof-timeline-dot' });
+    const svg = row.createSvg('svg', { attr: { viewBox: '0 0 1000 100', preserveAspectRatio: 'none', 'aria-hidden': 'true' } });
+    svg.createSvg('path', { cls: 'human-proof-timeline-grid', attr: { d: 'M4 4H996 M4 96H996' } });
+    svg.createSvg('path', { cls: 'human-proof-timeline-data', attr: { d: path } });
+    const guide = svg.createSvg('line', { cls: 'human-proof-timeline-guide', attr: { y1: 4, y2: 96 } });
+    const dot = svg.createSvg('ellipse', { cls: 'human-proof-timeline-dot', attr: { rx: 4, ry: 3 } });
     return { svg, guide, dot, min, max };
   };
 
@@ -78,7 +68,7 @@ export function showTimeline(parent: HTMLElement, windows: TimelineWindow[], dur
     for (const [kind, label, value] of references) {
       const cls = `human-proof-timeline-reference is-${kind}`;
       const level = y(value, rateMax);
-      svgNode(speed.svg, 'path', { d: `M4 ${level}H996`, class: cls });
+      speed.svg.createSvg('path', { cls, attr: { d: `M4 ${level}H996` } });
       legend.createSpan({ cls, text: t(label, { rate: number.format(value) }) });
     }
   }

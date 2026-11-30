@@ -5,7 +5,7 @@ const { buildSync } = require('esbuild');
 
 const root = path.resolve(__dirname, '..');
 const bundle = buildSync({
-  stdin: { contents: "export * from './plugin/capture'; export * from './plugin/history'; export * from './plugin/journal'; export * from './plugin/analysis'; export * from './plugin/statistics'; export * from './plugin/timeline'; export * from './plugin/i18n'; export * from './plugin/replay/journal'; export * from './plugin/replay/controller'; export * from './plugin/replay/doomed'; export * from './plugin/replay/doomed-presentation';", resolveDir: root, loader: 'ts' },
+  stdin: { contents: "export * from './plugin/capture'; export * from './plugin/history'; export * from './plugin/journal'; export * from './plugin/analysis'; export * from './plugin/statistics'; export * from './plugin/timeline'; export * from './plugin/tracking'; export * from './plugin/checkpoints'; export * from './plugin/i18n'; export * from './plugin/replay/journal'; export * from './plugin/replay/controller'; export * from './plugin/replay/doomed'; export * from './plugin/replay/doomed-presentation';", resolveDir: root, loader: 'ts' },
   bundle: true, write: false, format: 'cjs', platform: 'node', external: ['@codemirror/state']
 }).outputFiles[0].text;
 const loaded = { exports: {} };
@@ -14,6 +14,7 @@ const { HistoryStore, Recorder } = loaded.exports;
 
 async function fixture() {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'human-proof-recording-'));
+  const configDir = 'Configuration';
   const io = {
     exists: async file => {
       try { await fs.stat(path.join(directory, file)); return true; }
@@ -25,9 +26,9 @@ async function fixture() {
     append: (file, text) => fs.appendFile(path.join(directory, file), text),
     rename: (from, to) => fs.rename(path.join(directory, from), path.join(directory, to))
   };
-  const store = new HistoryStore(io);
+  const store = new HistoryStore(io, configDir);
   await store.open();
-  const recorder = new Recorder(store, () => {});
+  const recorder = new Recorder(store, () => {}, undefined, globalThis);
   const journals = async () => {
     const files = await fs.readdir(path.join(directory, store.root), { recursive: true });
     return Promise.all(files.filter(file => file.endsWith('.jsonl')).sort().map(async file => ({
@@ -36,7 +37,7 @@ async function fixture() {
     })));
   };
   return {
-    directory, io, store, recorder, journals,
+    directory, configDir, io, store, recorder, journals,
     close: async () => {
       await recorder.close().catch(() => {});
       await fs.rm(directory, { recursive: true, force: true });

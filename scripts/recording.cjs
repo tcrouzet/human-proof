@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { EditorState, EditorSelection } = require('@codemirror/state');
-const { fixture, HistoryStore, Recorder, reconstructJournal, validVaultFolder, encodeRows, replayRecording, ReplayController, compareDoomed, DoomedPresentation, DOOMED_LIMITS, analyzeWriting, interpretWriting, Distribution, timelineRates, setLocale, t } = require('./recording-fixture.cjs');
+const { fixture, HistoryStore, Recorder, reconstructJournal, validVaultFolder, encodeRows, replayRecording, ReplayController, compareDoomed, DoomedPresentation, DOOMED_LIMITS, analyzeWriting, interpretWriting, Distribution, timelineRates, setLocale, t, makeCheckpoint, readCheckpoint } = require('./recording-fixture.cjs');
 setLocale('fr');
 
 async function setup(t) {
@@ -9,6 +9,39 @@ async function setup(t) {
   t.after(() => result.close());
   return result;
 }
+
+test('Checkpoints require edits after the previous submission', async t => {
+  const { recorder, store } = await setup(t);
+  const note = 'Roman/Chapitre.md';
+  const base = EditorState.create({ doc: 'Chapitre' });
+  const journal = async () => new TextEncoder().encode(await store.read(note)).buffer;
+  recorder.bind(note, base.doc);
+  recorder.copy(note, base.doc, EditorSelection.single(0, 1));
+  await recorder.flush();
+  assert.equal(await makeCheckpoint(note, await journal(), null), null);
+
+  const edit = base.update({ changes: { from: 8, insert: '.' }, userEvent: 'input.type' });
+  recorder.observe(note, edit);
+  await recorder.flush();
+  const first = await makeCheckpoint(note, await journal(), null);
+  assert.ok(first);
+  assert.equal(await makeCheckpoint(note, await journal(), first), null);
+
+  recorder.release(note);
+  recorder.bind(note, edit.newDoc);
+  recorder.copy(note, edit.newDoc, EditorSelection.single(0, 1));
+  await recorder.flush();
+  assert.equal(await makeCheckpoint(note, await journal(), first), null);
+
+  const insert = edit.state.update({ changes: { from: 9, insert: ' Ensuite' }, userEvent: 'input.type' });
+  const undo = insert.state.update({ changes: { from: 9, to: insert.newDoc.length }, userEvent: 'undo' });
+  recorder.observe(note, insert);
+  recorder.observe(note, undo);
+  await recorder.flush();
+  const next = await makeCheckpoint(note, await journal(), first);
+  assert.ok(next);
+  assert.equal(readCheckpoint(next).textSHA256, readCheckpoint(first).textSHA256);
+});
 
 test('Transactions preserve typing, composition, cut, paste, undo, redo and atomic ranges', async t => {
   const { recorder, journals } = await setup(t);
@@ -124,7 +157,7 @@ test('Idle capture is flushed automatically', async t => {
   const { store, journals } = await setup(t);
   let resolve;
   const saved = new Promise(done => { resolve = done; });
-  const recorder = new Recorder(store, resolve);
+  const recorder = new Recorder(store, resolve, undefined, globalThis);
   t.after(() => recorder.close());
   recorder.observe('Note.md', EditorState.create().update({ changes: { from: 0, insert: 'Automatique' } }));
   await saved;
@@ -132,7 +165,7 @@ test('Idle capture is flushed automatically', async t => {
 });
 
 test('Renaming a folder moves the mirrored journal and keeps edits across restart', async t => {
-  const { recorder, store, io, journals } = await setup(t);
+  const { recorder, configDir, store, io, journals } = await setup(t);
   const first = EditorState.create().update({ changes: { from: 0, insert: 'A' } });
   recorder.observe('Roman/Note.md', first);
   recorder.rename('Roman', 'Livre', true);
@@ -140,7 +173,7 @@ test('Renaming a folder moves the mirrored journal and keeps edits across restar
   recorder.observe('Livre/Note.md', second);
   await recorder.flush();
   assert.equal(await store.read('Roman/Note.md'), null);
-  const reopened = new HistoryStore(io);
+  const reopened = new HistoryStore(io, configDir);
   await reopened.open();
   assert.equal(reconstructJournal(await reopened.read('Livre/Note.md')).text, 'AB');
   assert.equal((await journals()).length, 1);
@@ -209,14 +242,14 @@ test('A full buffer stops recording without throwing into the editor', async t =
 });
 
 test('Unsafe paths and unsupported journals are rejected without replacing data', async t => {
-  const { io, store, recorder } = await setup(t);
-  for (const folder of ['', '/', '../ailleurs', 'a/../b', '/tmp', '.obsidian', '.obsidian/plugins', 'a\\b', 'a//b', '.git/objects']) {
-    assert.equal(validVaultFolder(folder), false, folder);
+  const { io, configDir, store, recorder } = await setup(t);
+  for (const folder of ['', '/', '../ailleurs', 'a/../b', '/tmp', configDir, `${configDir}/plugins`, 'a\\b', 'a//b', '.git/objects', 'a\x00b', 'a\x1fb', 'a\x7fb']) {
+    assert.equal(validVaultFolder(folder, configDir), false, folder);
     await assert.rejects(store.read(folder), /invalide/);
     await assert.rejects(store.append(folder, ''), /invalide/);
   }
   assert.equal(validVaultFolder('Historiques é/Écriture'), true);
-  assert.equal(validVaultFolder('Configuration/plugins', 'Configuration'), false);
+  assert.equal(validVaultFolder('Configuration notes', configDir), true);
   const file = store.root + '/Note.jsonl';
   await io.write(file, '[99,0,""]\n');
   recorder.bind('Note.md', EditorState.create({ doc: 'Texte' }).doc);

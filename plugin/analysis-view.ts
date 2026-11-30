@@ -95,8 +95,7 @@ export class AnalysisView extends ItemView {
       entry.createEl('p', { text: finding.text });
       if (finding.sequence !== undefined) replayButton(entry, finding.sequence);
     }
-    const details = this.contentEl.createEl('details');
-    details.createEl('summary', { text: t('analysisDetails') });
+    const details = this.contentEl.createEl('section');
     const notes: string[] = [];
     const group = (title: string, rows: [string, string, string?][]) => {
       details.createEl('h3', { text: title });

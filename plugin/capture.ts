@@ -11,6 +11,7 @@ interface Pending {
 }
 
 interface Session {
+  path: string;
   doc: Text;
   lastTime: number;
   pending: Pending[];
@@ -28,8 +29,8 @@ interface PendingRename {
 export class Recorder {
   private sessions = new Map<string, Session>();
   private renames: PendingRename[] = [];
-  private idleTimer?: ReturnType<typeof setTimeout>;
-  private maximumTimer?: ReturnType<typeof setTimeout>;
+  private idleTimer?: number;
+  private maximumTimer?: number;
   private writing: Promise<void> = Promise.resolve();
   private pendingBytes = 0;
   private stopped = false;
@@ -39,7 +40,9 @@ export class Recorder {
   private timingIndex = 0;
   maximumMs = 0;
 
-  constructor(readonly store: HistoryStore, private readonly changed: () => void) {}
+  constructor(readonly store: HistoryStore, private readonly changed: () => void,
+    private readonly editsSaved?: (path: string) => void,
+    private readonly timerWindow: Pick<Window, 'setTimeout' | 'clearTimeout'> = window) {}
 
   get pending(): number { return this.pendingBytes; }
   get p95Ms(): number {
@@ -55,8 +58,8 @@ export class Recorder {
   }
 
   private clearTimers(): void {
-    clearTimeout(this.idleTimer);
-    clearTimeout(this.maximumTimer);
+    this.timerWindow.clearTimeout(this.idleTimer);
+    this.timerWindow.clearTimeout(this.maximumTimer);
     this.idleTimer = this.maximumTimer = undefined;
   }
 
@@ -75,10 +78,10 @@ export class Recorder {
   }
 
   private schedule(): void {
-    clearTimeout(this.idleTimer);
+    this.timerWindow.clearTimeout(this.idleTimer);
     const flush = () => { void this.flush().catch(error => this.fail(error)); };
-    this.idleTimer = setTimeout(flush, 500);
-    this.maximumTimer ??= setTimeout(flush, 2000);
+    this.idleTimer = this.timerWindow.setTimeout(flush, 500);
+    this.maximumTimer ??= this.timerWindow.setTimeout(flush, 2000);
   }
 
   private delay(session: Session): number {
@@ -92,7 +95,7 @@ export class Recorder {
     let session = this.sessions.get(path);
     if (session) { session.active = true; return session; }
     session = {
-      doc, lastTime: Math.round(performance.now()), pending: [], queued: 0, active: true
+      path, doc, lastTime: Math.round(performance.now()), pending: [], queued: 0, active: true
     };
     this.sessions.set(path, session);
     this.enqueue(session, [2, Date.now(), ''], doc);
@@ -191,6 +194,9 @@ export class Recorder {
         session.queued -= batch.length;
         this.pendingBytes -= batch.reduce((sum, item) => sum + item.size, 0);
         if (!session.active && !session.pending.length && this.sessions.get(path) === session) this.sessions.delete(path);
+        if (this.editsSaved && rows.some(([kind]) => kind !== 2 && kind !== 'c' && kind !== '@')) {
+          this.editsSaved(session.path);
+        }
       }
       this.changed();
     });
@@ -207,7 +213,8 @@ export class Recorder {
       for (const [path, session] of [...this.sessions]) {
         if (path !== from && !path.startsWith(from + '/')) continue;
         this.sessions.delete(path);
-        this.sessions.set(to + path.slice(from.length), session);
+        session.path = to + path.slice(from.length);
+        this.sessions.set(session.path, session);
       }
       this.schedule();
     } catch (error) { this.fail(error); }
@@ -226,6 +233,15 @@ export class Recorder {
     if (!session) return;
     session.active = false;
     if (!session.pending.length) this.sessions.delete(path);
+  }
+
+  withDurableHistory<T>(read: () => Promise<T>): Promise<T> {
+    const operation = this.flush().then(() => {
+      if (this.error) throw new Error(this.error);
+      return read();
+    });
+    this.writing = operation.then(() => {}, () => {});
+    return operation;
   }
 
   restrict(allowed: (path: string) => boolean): void {

@@ -1,19 +1,36 @@
 import { setLocale, t } from './i18n';
-import { addIcon, getLanguage, Notice, Plugin, TFile, TFolder, type Menu } from 'obsidian';
+import { addIcon, getLanguage, Notice, Plugin, TFile, TFolder, type Menu, type TAbstractFile } from 'obsidian';
 import humanProofIcon from '../icon.svg';
 import { Recorder } from './capture';
 import { captureExtension } from './editor';
-import { historyRoot, HistoryStore, validVaultFolder } from './history';
+import { containsControlCharacter, historyRoot, HistoryStore, validVaultFolder } from './history';
 import { HumanProofSettings } from './settings';
 import { ReplayView, replayViewType } from './replay/view';
 import { AnalysisView, analysisViewType } from './analysis-view';
+import { CheckpointStore } from './checkpoint-store';
+import { CheckpointSender, validTimestampInterval } from './checkpoint-sender';
+import { CheckpointVerifier } from './checkpoint-verifier';
+import { CheckpointView, checkpointViewType } from './checkpoint-view';
+import { excludedByFolder, excludesPath, explorerTrackingCSS, setPathTracking, tracksPath, type CaptureExclusions } from './tracking';
+
+const hexColor = /^#[0-9a-f]{6}$/i;
 
 export default class HumanProofPlugin extends Plugin {
   recorder?: Recorder;
-  trackedFolders: string[] = [];
+  private trackingRules = new Map<string, boolean>();
+  exclusions: CaptureExclusions = { paths: new Set(), prefixes: [] };
+  private trackingStyles = new Map<Document, HTMLStyleElement>();
+  private trackingCSS = '';
+  private trackingFrame: number | undefined;
+  trackingMarkerColor?: string;
+  private settingsWrite: Promise<void> = Promise.resolve();
+  private viewOpening: Promise<void> = Promise.resolve();
   pauseThresholdSeconds = 5;
   doomedColor = '#ffea00';
   doomedEnabled = true;
+  timestampMode: 'manual' | 'automatic' = 'manual';
+  timestampIntervalMinutes = 15;
+  private checkpointSender?: CheckpointSender;
   private failure = '';
 
   async onload(): Promise<void> {
@@ -23,55 +40,114 @@ export default class HumanProofPlugin extends Plugin {
     if (saved && typeof saved === 'object') {
       const data = saved as Record<string, unknown>;
       if (typeof data.doomedEnabled === 'boolean') this.doomedEnabled = data.doomedEnabled;
-      if (typeof data.doomedColor === 'string' && /^#[0-9a-f]{6}$/i.test(data.doomedColor)) this.doomedColor = data.doomedColor;
+      if (data.timestampMode === 'automatic') this.timestampMode = 'automatic';
+      if (validTimestampInterval(data.timestampIntervalMinutes)) this.timestampIntervalMinutes = data.timestampIntervalMinutes;
+      if (typeof data.doomedColor === 'string' && hexColor.test(data.doomedColor)) this.doomedColor = data.doomedColor;
+      if (typeof data.trackingMarkerColor === 'string' && hexColor.test(data.trackingMarkerColor)) this.trackingMarkerColor = data.trackingMarkerColor;
       if (typeof data.pauseThresholdSeconds === 'number' && Number.isFinite(data.pauseThresholdSeconds * 1000) && data.pauseThresholdSeconds > 0) {
         this.pauseThresholdSeconds = data.pauseThresholdSeconds;
       }
-      if (Array.isArray(data.trackedFolders)) {
-        this.trackedFolders = [...new Set(data.trackedFolders.filter((folder: unknown): folder is string => this.canTrackFolder(folder)))];
+      if (Array.isArray(data.trackingRules)) {
+        for (const rule of data.trackingRules) {
+          if (Array.isArray(rule) && this.canTrackPath(rule[0]) && typeof rule[1] === 'boolean') this.trackingRules.set(rule[0], rule[1]);
+        }
+      } else if (Array.isArray(data.trackedFolders)) {
+        for (const path of data.trackedFolders) if (this.canTrackPath(path)) this.trackingRules.set(path, true);
       }
+      this.exclusions = {
+        paths: new Set(Array.isArray(data.excludedPaths) ? data.excludedPaths.filter(path => this.canTrackPath(path)) : []),
+        prefixes: Array.isArray(data.excludedPrefixes) ? data.excludedPrefixes.filter(this.validPrefix) : []
+      };
     }
     await this.saveSettings();
     this.addSettingTab(new HumanProofSettings(this));
     this.registerView(replayViewType, leaf => new ReplayView(leaf, path => this.readHistory(path), () => this.pauseThresholdSeconds, () => this.doomedColor, () => this.doomedEnabled));
-    this.registerView(analysisViewType, leaf => new AnalysisView(leaf, path => this.readHistory(path), () => this.pauseThresholdSeconds, (path, sequence) => this.openReplay(path, sequence)));
-    const replayMenu = (menu: Menu, file: TFile | null) => {
-      if (file?.extension.toLowerCase() !== 'md') return;
+    this.registerView(analysisViewType, leaf => new AnalysisView(leaf, path => this.readHistory(path), () => this.pauseThresholdSeconds,
+      (path, sequence) => this.openView(replayViewType, path, sequence)));
+    const checkpoints = new CheckpointStore(this.app.vault.adapter, this.app.vault.configDir);
+    const durable = <T>(work: () => Promise<T>) => {
+      if (!this.recorder) return Promise.reject(new Error(t('checkpointStorageUnavailable')));
+      return this.recorder.withDurableHistory(work);
+    };
+    const verifier = new CheckpointVerifier(checkpoints, this.app.vault, durable, paths => this.refreshCheckpoints(paths));
+    this.register(() => verifier.close());
+    this.registerDomEvent(window, 'online', () => verifier.request());
+    const sender = new CheckpointSender(checkpoints, durable, file => this.timestampMode === 'automatic' && file.extension.toLowerCase() === 'md'
+      && this.isTracked(file.path) && this.app.vault.getFileByPath(file.path) === file, file => {
+      verifier.request();
+      this.refreshCheckpoints(new Set([file.path]));
+    });
+    this.checkpointSender = sender;
+    sender.configure(this.timestampMode === 'automatic' ? this.timestampIntervalMinutes : undefined);
+    this.registerView(checkpointViewType, leaf => new CheckpointView(leaf, checkpoints, file => sender.send(file),
+      (note, id) => verifier.issue(note, id), () => this.timestampMode === 'manual'));
+    const humanProofMenu = (menu: Menu, file: TAbstractFile | null, explorer = false) => {
+      if (!file) return;
+      const note = file instanceof TFile && file.extension.toLowerCase() === 'md';
+      const folder = file instanceof TFolder && !file.isRoot();
+      const canChangeTracking = explorer && (note || folder) && this.canTrackPath(file.path);
+      if (!note && !canChangeTracking) return;
       menu.addItem(item => {
         item.setTitle('Human Proof').setIcon('human-proof');
         const submenu = (item as typeof item & { setSubmenu(): Menu }).setSubmenu();
+        if (canChangeTracking) {
+          const excluded = excludesPath(this.exclusions, file.path);
+          const blockedByFolder = excludedByFolder(this.trackingRules, file.path);
+          const followed = folder ? this.affectsTrackedPath(file.path) : tracksPath(this.trackingRules, file.path);
+          submenu.addItem(action => action.setTitle(t(excluded ? 'excludedByFilters' : blockedByFolder ? 'excludedByFolder' : followed ? 'stopTracking' : folder ? 'trackFolder' : 'trackNote'))
+            .setDisabled(excluded || blockedByFolder)
+            .setIcon(followed ? 'circle-stop' : 'circle-dot').onClick(() => {
+              if (!this.canTrackPath(file.path) || excludesPath(this.exclusions, file.path) || excludedByFolder(this.trackingRules, file.path)) return;
+              void this.updateTracking(setPathTracking(this.trackingRules, file.path, !followed)).catch(error => new Notice(String(error)));
+            }));
+        }
+        if (!note) return;
         submenu.addItem(action => action.setTitle(t('replay')).setIcon('play').onClick(() => {
-          void this.openReplay(file.path).catch(error => new Notice(String(error)));
+          void this.openView(replayViewType, file.path).catch(error => new Notice(String(error)));
         }));
         submenu.addItem(action => action.setTitle(t('analysis')).setIcon('chart-no-axes-combined').onClick(() => {
-          const leaf = this.app.workspace.getLeavesOfType(analysisViewType)[0] ?? this.app.workspace.getLeaf('split');
-          void leaf.setViewState({ type: analysisViewType, active: true, state: { path: file.path } })
-            .then(() => this.app.workspace.revealLeaf(leaf)).catch(error => new Notice(String(error)));
+          void this.openView(analysisViewType, file.path).catch(error => new Notice(String(error)));
+        }));
+        submenu.addItem(action => action.setTitle(t('checkpoints')).setIcon('fingerprint').onClick(() => {
+          void this.openView(checkpointViewType, file.path).catch(error => new Notice(String(error)));
         }));
       });
     };
-    this.registerEvent(this.app.workspace.on('file-menu', (menu, file) => replayMenu(menu, file instanceof TFile ? file : null)));
-    this.registerEvent(this.app.workspace.on('editor-menu', (menu, _editor, info) => replayMenu(menu, info.file)));
+    this.registerEvent(this.app.workspace.on('file-menu', (menu, file, source) => humanProofMenu(menu, file, source === 'file-explorer-context-menu')));
+    this.registerEvent(this.app.workspace.on('editor-menu', (menu, _editor, info) => humanProofMenu(menu, info.file)));
+    this.addCommand({ id: 'list-checkpoints', name: t('checkpoints'), callback: () => {
+      void this.openView(checkpointViewType, '').catch(error => new Notice(String(error)));
+    } });
+    this.refreshTrackingStyles();
+    this.addTrackingStyle(document);
+    this.app.workspace.iterateAllLeaves(leaf => this.addTrackingStyle(leaf.view.containerEl.ownerDocument));
+    this.registerEvent(this.app.workspace.on('window-open', (_window, win) => this.addTrackingStyle(win.document)));
+    this.registerEvent(this.app.workspace.on('window-close', (_window, win) => {
+      this.trackingStyles.get(win.document)?.remove();
+      this.trackingStyles.delete(win.document);
+    }));
+    this.register(() => {
+      if (this.trackingFrame !== undefined) window.cancelAnimationFrame(this.trackingFrame);
+      for (const element of this.trackingStyles.values()) element.remove();
+      this.trackingStyles.clear();
+    });
 
     this.addCommand({ id: 'flush-history', name: t('flushHistory'), callback: () => { void this.recorder?.flush().catch(error => this.report(error)); } });
     try { await this.start(); } catch (error) { this.report(error); }
+    this.app.workspace.onLayoutReady(() => verifier.request());
     this.registerEditorExtension(captureExtension(() => this.recorder, path => this.isTracked(path)));
     this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
       if ((file instanceof TFolder || /\.md$/i.test(oldPath) || /\.md$/i.test(file.path))
-        && (this.affectsTrackedPath(oldPath) || this.affectsTrackedPath(file.path))) {
+        && this.canTrackPath(oldPath) && this.canTrackPath(file.path)) {
         this.recorder?.rename(oldPath, file.path, file instanceof TFolder);
       }
-      const moved = this.trackedFolders.map(folder => folder === oldPath || folder.startsWith(oldPath + '/') ? file.path + folder.slice(oldPath.length) : folder);
-      if (moved.some((folder, index) => folder !== this.trackedFolders[index])) {
-        void this.setTrackedFolders(moved).catch(error => this.report(error));
-      }
+      this.moveTrackingRules(oldPath, file.path);
     }));
     this.registerEvent(this.app.vault.on('delete', file => {
       if ((file instanceof TFolder || /\.md$/i.test(file.path)) && this.affectsTrackedPath(file.path)) {
         void this.recorder?.forget(file.path).catch(error => this.report(error));
       }
-      const remaining = this.trackedFolders.filter(folder => folder !== file.path && !folder.startsWith(file.path + '/'));
-      if (remaining.length !== this.trackedFolders.length) void this.setTrackedFolders(remaining).catch(error => this.report(error));
+      this.moveTrackingRules(file.path);
     }));
     this.registerDomEvent(document, 'visibilitychange', () => {
       if (document.hidden) void this.recorder?.flush().catch(error => this.report(error));
@@ -79,58 +155,165 @@ export default class HumanProofPlugin extends Plugin {
     this.registerDomEvent(window, 'pagehide', () => { void this.recorder?.flush().catch(error => this.report(error)); });
   }
 
-  private async openReplay(path: string, sequence?: number): Promise<void> {
-    const leaf = this.app.workspace.getLeavesOfType(replayViewType)[0] ?? this.app.workspace.getLeaf('split');
-    await leaf.setViewState({ type: replayViewType, active: true, state: { path, sequence } });
-    await this.app.workspace.revealLeaf(leaf);
+  private openView(type: string, path: string, sequence?: number): Promise<void> {
+    const opening = this.viewOpening.then(async () => {
+      const { workspace } = this.app;
+      const leaves = [
+        ...workspace.getLeavesOfType(replayViewType),
+        ...workspace.getLeavesOfType(analysisViewType),
+        ...workspace.getLeavesOfType(checkpointViewType)
+      ];
+      const leaf = leaves.find(candidate => {
+        const root = candidate.getRoot();
+        return root !== workspace.leftSplit && root !== workspace.rightSplit;
+      }) ?? workspace.getLeaf('split', 'vertical');
+      await leaf.setViewState({ type, active: true, state: { path, sequence } });
+      for (const duplicate of leaves) if (duplicate !== leaf) duplicate.detach();
+      await workspace.revealLeaf(leaf);
+    });
+    this.viewOpening = opening.catch(() => {});
+    return opening;
   }
 
   private async readHistory(path: string): Promise<string | null> {
     await this.recorder?.flush();
-    return new HistoryStore(this.app.vault.adapter).read(path);
+    return new HistoryStore(this.app.vault.adapter, this.app.vault.configDir).read(path);
+  }
+
+  private refreshCheckpoints(paths?: ReadonlySet<string>): void {
+    for (const leaf of this.app.workspace.getLeavesOfType(checkpointViewType)) {
+      if (leaf.view instanceof CheckpointView) leaf.view.refresh(paths);
+    }
   }
 
   private async start(): Promise<void> {
-    const store = new HistoryStore(this.app.vault.adapter);
+    const store = new HistoryStore(this.app.vault.adapter, this.app.vault.configDir);
     await store.open();
     this.recorder = new Recorder(store, () => {
       if (this.recorder?.error && !this.failure) this.report(new Error(this.recorder.error));
+    }, path => {
+      if (this.timestampMode === 'automatic') {
+        const file = this.app.vault.getFileByPath(path);
+        if (file) this.checkpointSender?.enqueue(file);
+      } else {
+        for (const leaf of this.app.workspace.getLeavesOfType(checkpointViewType)) {
+          if (leaf.view instanceof CheckpointView) leaf.view.editsSaved(path);
+        }
+      }
     });
     this.failure = '';
   }
 
-  canTrackFolder(folder: unknown): folder is string {
-    return validVaultFolder(folder, this.app.vault.configDir)
-      && folder !== historyRoot && !folder.startsWith(historyRoot + '/');
+  private canTrackPath(path: unknown): path is string {
+    return validVaultFolder(path, this.app.vault.configDir)
+      && path !== historyRoot && !path.startsWith(historyRoot + '/');
   }
 
   isTracked(path: string): boolean {
-    return this.canTrackFolder(path)
-      && this.trackedFolders.some(folder => path.startsWith(folder + '/'));
+    return this.canTrackPath(path) && tracksPath(this.trackingRules, path) && !excludesPath(this.exclusions, path);
   }
 
   private affectsTrackedPath(path: string): boolean {
-    return this.isTracked(path) || this.trackedFolders.some(folder => folder === path || folder.startsWith(path + '/'));
+    if (this.isTracked(path)) return true;
+    for (const [target, enabled] of this.trackingRules) if (enabled && target.startsWith(path + '/') && this.isTracked(target)) return true;
+    return false;
   }
 
-  async setTrackedFolders(folders: string[]): Promise<void> {
-    if (!folders.every(folder => this.canTrackFolder(folder))) throw new Error(t('invalidTrackedFolders'));
-    const trackedFolders = [...new Set(folders)];
-    const previous = this.trackedFolders;
-    this.trackedFolders = trackedFolders;
+  private moveTrackingRules(from: string, to?: string): void {
+    let rules: Map<string, boolean> | undefined;
+    for (const [target, enabled] of this.trackingRules) {
+      if (target !== from && !target.startsWith(from + '/')) continue;
+      rules ??= new Map(this.trackingRules);
+      rules.delete(target);
+      const moved = to === undefined ? undefined : to + target.slice(from.length);
+      if (this.canTrackPath(moved)) rules.set(moved, enabled);
+    }
+    let paths: Set<string> | undefined;
+    for (const target of this.exclusions.paths) {
+      if (target !== from && !target.startsWith(from + '/')) continue;
+      paths ??= new Set(this.exclusions.paths);
+      paths.delete(target);
+      const moved = to === undefined ? undefined : to + target.slice(from.length);
+      if (this.canTrackPath(moved)) paths.add(moved);
+    }
+    if (rules || paths) void this.updateTracking(rules ?? this.trackingRules, paths ? { ...this.exclusions, paths } : this.exclusions).catch(error => this.report(error));
+  }
+
+  private addTrackingStyle(doc: Document): void {
+    if (this.trackingStyles.has(doc)) return;
+    const element = doc.head.createEl('style', { text: this.trackingCSS });
+    this.trackingStyles.set(doc, element);
+  }
+
+  private refreshTrackingStyles(): void {
+    this.trackingCSS = explorerTrackingCSS(this.trackingRules, this.exclusions);
+    if (this.trackingMarkerColor) {
+      this.trackingCSS += `\n.nav-files-container { --human-proof-follow-color: ${this.trackingMarkerColor}; }`;
+    }
+    for (const element of this.trackingStyles.values()) element.textContent = this.trackingCSS;
+  }
+
+  private scheduleTrackingStyles(): void {
+    this.trackingFrame ??= window.requestAnimationFrame(() => {
+      this.trackingFrame = undefined;
+      this.refreshTrackingStyles();
+    });
+  }
+
+  private applyTracking(rules: Map<string, boolean>, exclusions: CaptureExclusions): void {
+    this.trackingRules = rules;
+    this.exclusions = exclusions;
     this.recorder?.restrict(path => this.isTracked(path));
+    this.scheduleTrackingStyles();
+  }
+
+  private async updateTracking(rules: Map<string, boolean>, exclusions = this.exclusions): Promise<void> {
+    const previous = this.trackingRules;
+    const previousExclusions = this.exclusions;
+    this.applyTracking(rules, exclusions);
     try { await this.saveSettings(); }
     catch (error) {
-      if (this.trackedFolders === trackedFolders) {
-        this.trackedFolders = previous;
-        this.recorder?.restrict(path => this.isTracked(path));
-      }
+      if (this.trackingRules === rules && this.exclusions === exclusions) this.applyTracking(previous, previousExclusions);
       throw error;
     }
   }
 
+  private validPrefix(prefix: unknown): prefix is string {
+    return typeof prefix === 'string' && prefix.length > 0 && !/[/\\]/.test(prefix) && !containsControlCharacter(prefix);
+  }
+
+  async setExclusions(kind: 'paths' | 'prefixes', lines: string): Promise<void> {
+    const paths = lines.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    const values = [...new Set(kind === 'paths' ? paths.map(path => path.length > 1 ? path.replace(/\/$/, '') : path) : paths)];
+    if (kind === 'paths' && !values.every(path => this.canTrackPath(path))) throw new Error(t('invalidExcludedPaths'));
+    if (kind === 'prefixes' && !values.every(this.validPrefix)) throw new Error(t('invalidExcludedPrefixes'));
+    const filters = kind === 'paths' ? { ...this.exclusions, paths: new Set(values) } : { ...this.exclusions, prefixes: values };
+    await this.updateTracking(this.trackingRules, filters);
+  }
+
   private saveSettings(): Promise<void> {
-    return this.saveData({ trackedFolders: this.trackedFolders, pauseThresholdSeconds: this.pauseThresholdSeconds, doomedColor: this.doomedColor, doomedEnabled: this.doomedEnabled });
+    const data = { trackingRules: [...this.trackingRules], excludedPaths: [...this.exclusions.paths], excludedPrefixes: this.exclusions.prefixes,
+      trackingMarkerColor: this.trackingMarkerColor,
+      pauseThresholdSeconds: this.pauseThresholdSeconds, doomedColor: this.doomedColor, doomedEnabled: this.doomedEnabled,
+      timestampMode: this.timestampMode, timestampIntervalMinutes: this.timestampIntervalMinutes };
+    const write = this.settingsWrite.then(() => this.saveData(data));
+    this.settingsWrite = write.catch(() => {});
+    return write;
+  }
+
+  async setTrackingMarkerColor(color?: string): Promise<void> {
+    if (color !== undefined && !hexColor.test(color)) throw new RangeError(t('invalidTrackingMarkerColor'));
+    const previous = this.trackingMarkerColor;
+    this.trackingMarkerColor = color;
+    this.scheduleTrackingStyles();
+    try { await this.saveSettings(); }
+    catch (error) {
+      if (this.trackingMarkerColor === color) {
+        this.trackingMarkerColor = previous;
+        this.scheduleTrackingStyles();
+      }
+      throw error;
+    }
   }
 
   async setDoomedEnabled(enabled: boolean): Promise<void> {
@@ -140,6 +323,28 @@ export default class HumanProofPlugin extends Plugin {
     catch (error) { if (this.doomedEnabled === enabled) this.doomedEnabled = previous; throw error; }
     for (const leaf of this.app.workspace.getLeavesOfType(replayViewType)) {
       if (leaf.view instanceof ReplayView) leaf.view.updateDoomedEnabled();
+    }
+  }
+
+  async setTimestamping(mode: 'manual' | 'automatic', minutes: number): Promise<void> {
+    if (!validTimestampInterval(minutes)) throw new RangeError(t('invalidTimestampInterval'));
+    const previousMode = this.timestampMode;
+    const previousMinutes = this.timestampIntervalMinutes;
+    this.timestampMode = mode;
+    this.timestampIntervalMinutes = minutes;
+    try { await this.saveSettings(); }
+    catch (error) {
+      if (this.timestampMode === mode && this.timestampIntervalMinutes === minutes) {
+        this.timestampMode = previousMode;
+        this.timestampIntervalMinutes = previousMinutes;
+        this.checkpointSender?.configure(previousMode === 'automatic' ? previousMinutes : undefined);
+        this.refreshCheckpoints();
+      }
+      throw error;
+    }
+    if (this.timestampMode === mode && this.timestampIntervalMinutes === minutes) {
+      this.checkpointSender?.configure(mode === 'automatic' ? minutes : undefined);
+      this.refreshCheckpoints();
     }
   }
 
@@ -158,7 +363,7 @@ export default class HumanProofPlugin extends Plugin {
   }
 
   async setDoomedColor(color: string): Promise<void> {
-    if (!/^#[0-9a-f]{6}$/i.test(color)) throw new RangeError(t('invalidDoomedColor'));
+    if (!hexColor.test(color)) throw new RangeError(t('invalidDoomedColor'));
     const previous = this.doomedColor;
     this.doomedColor = color;
     try { await this.saveSettings(); }
@@ -175,7 +380,7 @@ export default class HumanProofPlugin extends Plugin {
     const failure = this.failure || this.recorder?.error;
     if (failure) return t('captureStopped', { error: failure });
     if (!this.recorder) return t('initializing');
-    return this.trackedFolders.length ? t('captureActive') : t('noTrackedFolders');
+    return [...this.trackingRules.keys()].some(path => this.isTracked(path)) ? t('captureActive') : t('noTrackedItems');
   }
 
   private report(error: unknown): void {
@@ -184,6 +389,8 @@ export default class HumanProofPlugin extends Plugin {
   }
 
   onunload(): void {
+    this.checkpointSender?.configure();
+    this.checkpointSender = undefined;
     void this.recorder?.close().catch(error => this.report(error));
   }
 }

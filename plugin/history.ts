@@ -1,5 +1,6 @@
 import { t } from './i18n';
 export const historyRoot = '.humanproof';
+export const checkpointRoot = `${historyRoot}/${historyRoot}/checkpoints`;
 
 export interface HistoryIO {
   exists(path: string): Promise<boolean>;
@@ -9,22 +10,30 @@ export interface HistoryIO {
   rename(from: string, to: string): Promise<void>;
 }
 
-export function validVaultFolder(folder: unknown, configDir = '.obsidian'): folder is string {
+export function containsControlCharacter(text: string): boolean {
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index);
+    if (code <= 31 || code === 127) return true;
+  }
+  return false;
+}
+
+export function validVaultFolder(folder: unknown, configDir?: string): folder is string {
   return typeof folder === 'string' && !!folder && !folder.startsWith('/') && !folder.includes('\\')
     && !folder.split('/').some(part => !part || part === '.' || part === '..' || part === '.git' || part === '.trash')
-    && folder !== configDir && !folder.startsWith(configDir + '/')
-    && !/[\u0000-\u001f\u007f]/.test(folder);
+    && (configDir === undefined || (folder !== configDir && !folder.startsWith(configDir + '/')))
+    && !containsControlCharacter(folder);
+}
+
+export function journalPath(path: string, configDir: string): string {
+  if (!validVaultFolder(path, configDir)) throw new Error(t('invalidNotePath'));
+  return `${historyRoot}/${path.replace(/\.md$/i, '')}.jsonl`;
 }
 
 export class HistoryStore {
   readonly root = historyRoot;
 
-  constructor(private readonly io: HistoryIO) {}
-
-  private journal(path: string): string {
-    if (!validVaultFolder(path)) throw new Error(t('invalidNotePath'));
-    return `${this.root}/${path.replace(/\.md$/i, '')}.jsonl`;
-  }
+  constructor(private readonly io: HistoryIO, private readonly configDir: string) {}
 
   private async mkdir(path: string): Promise<void> {
     let directory = '';
@@ -39,22 +48,39 @@ export class HistoryStore {
   }
 
   async rename(from: string, to: string, folder: boolean): Promise<void> {
-    if (!validVaultFolder(from) || !validVaultFolder(to)) throw new Error(t('invalidMovePath'));
-    const source = folder ? `${this.root}/${from}` : this.journal(from);
-    const target = folder ? `${this.root}/${to}` : this.journal(to);
-    if (source === target || !(await this.io.exists(source))) return;
-    if (await this.io.exists(target)) throw new Error(t('historyExists'));
-    await this.mkdir(target.slice(0, target.lastIndexOf('/')));
-    await this.io.rename(source, target);
+    if (!validVaultFolder(from, this.configDir) || !validVaultFolder(to, this.configDir)) throw new Error(t('invalidMovePath'));
+    const paths = [
+      [folder ? `${this.root}/${from}` : journalPath(from, this.configDir), folder ? `${this.root}/${to}` : journalPath(to, this.configDir)],
+      [`${checkpointRoot}/${from}`, `${checkpointRoot}/${to}`]
+    ];
+    const existing = [];
+    for (const [source, target] of paths) {
+      if (source === target || !(await this.io.exists(source))) continue;
+      if (await this.io.exists(target)) throw new Error(t('historyExists'));
+      existing.push([source, target]);
+    }
+    const moved: string[][] = [];
+    try {
+      for (const [source, target] of existing) {
+        await this.mkdir(target.slice(0, target.lastIndexOf('/')));
+        await this.io.rename(source, target);
+        moved.push([source, target]);
+      }
+    } catch (error) {
+      for (const [source, target] of moved.reverse()) {
+        if (!(await this.io.exists(source))) await this.io.rename(target, source);
+      }
+      throw error;
+    }
   }
 
   async read(path: string): Promise<string | null> {
-    const file = this.journal(path);
+    const file = journalPath(path, this.configDir);
     return await this.io.exists(file) ? this.io.read(file) : null;
   }
 
   async append(path: string, text: string): Promise<void> {
-    const file = this.journal(path);
+    const file = journalPath(path, this.configDir);
     await this.mkdir(file.slice(0, file.lastIndexOf('/')));
     await this.io.append(file, text);
   }

@@ -1,6 +1,6 @@
 {
   "name": "human-proof",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Writing process history and provenance for Obsidian.",
   "private": true,
   "main": "main.js",
@@ -22,5 +22,11 @@
     "esbuild": "0.25.5",
     "obsidian": "1.14.4",
     "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.43.13",
+    "@otskit/client": "0.7.2",
+    "@otskit/core": "0.2.0"
   }
 }

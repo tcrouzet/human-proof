@@ -1,7 +1,7 @@
 {
   "id": "human-proof",
   "name": "Human Proof",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "minAppVersion": "1.14.0",
   "description": "Writing process history and provenance.",
   "author": "Thierry Crouzet",

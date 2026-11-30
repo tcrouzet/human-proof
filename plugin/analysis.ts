@@ -91,7 +91,8 @@ export interface WritingAnalysis {
 
 function characters(text: string): number {
   let count = 0;
-  for (const _point of text) count++;
+  const points = text[Symbol.iterator]();
+  while (!points.next().done) count++;
   return count;
 }
 
@@ -351,7 +352,7 @@ export function analyzeWriting(source: string, pauseThresholdMs: number): Writin
     const transfer = code === 'p' ? clipboard : code === 'm' ? copied(row[2].filter(([, removed]) => removed.length > 0).map(([position, removed]) => [position, position + removed.length]), before, true) : undefined;
     const insertions = row[2].filter(([, , added]) => added.length > 0);
     const reused = !!transfer?.text && insertions.length === 1 && insertions[0][2] === transfer.text;
-    const moved = reused && transfer!.cut;
+    const moved = reused && transfer.cut;
     if (reused) {
       if (moved) stats.internalMoves++;
       else stats.internalCopies++;
@@ -360,7 +361,7 @@ export function analyzeWriting(source: string, pauseThresholdMs: number): Writin
     const origin: InputOrigin = external ? 'external' : typing ? 'typing' : code === 'p' ? 'paste' : code === 'i' ? 'composition' : code === 'u' || code === 'r' ? 'restored' : 'other';
     for (let index = row[2].length - 1; index >= 0; index--) {
       const [position, removed, added] = row[2][index];
-      attribute(position, position + removed.length, added.length, reused ? 'other' : origin, reused && added.length > 0 ? transfer!.parts : undefined);
+      attribute(position, position + removed.length, added.length, reused ? 'other' : origin, reused && added.length > 0 ? transfer.parts : undefined);
     }
     const singleTyping = typing && row[2].length === 1 && inserted > 0;
     const linear = singleTyping && row[2][0][1] === '';

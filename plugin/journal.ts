@@ -32,14 +32,15 @@ export function encodeRows(rows: JournalRow[]): string {
   return grouped.map(row => JSON.stringify(row) + '\n').join('');
 }
 
-export function reconstructJournal(source: string, visit?: (row: JournalRow, before: Text) => void): { text: string; events: number; incompleteTail: boolean } {
+export function reconstructJournal(source: string, visit?: (row: JournalRow, before: Text, events: number) => void): { text: string; events: number; incompleteTail: boolean } {
   const lines = source.split('\n');
   const incompleteTail = !!lines.pop();
   let text = Text.empty, events = 0;
-  const integer = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+  const integer = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+  const isArray = (value: unknown): value is unknown[] => Array.isArray(value);
   for (const line of lines) {
     const row: unknown = JSON.parse(line);
-    if (!Array.isArray(row) || row.length < 2 || !integer(row[1]) || (!events && row[0] !== 2)) {
+    if (!isArray(row) || row.length < 2 || !integer(row[1]) || (!events && row[0] !== 2)) {
       throw new Error(t('invalidInitialDelay'));
     }
     const code = row[0];
@@ -55,23 +56,23 @@ export function reconstructJournal(source: string, visit?: (row: JournalRow, bef
         throw new Error(t('invalidInsertion'));
       }
       const count = Array.from(row[3]).length;
-      if (row[4] !== undefined ? !Array.isArray(row[4]) || row[4].length !== count - 1 || !row[4].every(integer) : count !== 1) {
+      if (row[4] !== undefined ? !isArray(row[4]) || row[4].length !== count - 1 || !row[4].every(integer) : count !== 1) {
         throw new Error(t('invalidTypingIntervals'));
       }
       text = text.replace(row[2], row[2], Text.of(row[3].split('\n')));
       events += count - 1;
     } else if (code === 'c') {
-      if (row.length !== 3 || !Array.isArray(row[2]) || !row[2].length || !row[2].every((range: unknown) =>
-        Array.isArray(range) && range.length === 2 && range.every(value => integer(value) && value <= text.length))) {
+      if (row.length !== 3 || !isArray(row[2]) || !row[2].length || !row[2].every(range =>
+        isArray(range) && range.length === 2 && range.every(value => integer(value) && value <= text.length))) {
         throw new Error(t('invalidCopySelection'));
       }
     } else {
       if (typeof code !== 'string' || !editCodes.has(code) && code !== 'e'
         || row.length < 3 || row.length > 4 || (row.length === 4 && (code !== 'e' || typeof row[3] !== 'string'))
-        || !Array.isArray(row[2]) || !row[2].length) throw new Error(t('invalidEvent'));
+        || !isArray(row[2]) || !row[2].length) throw new Error(t('invalidEvent'));
       let previousEnd = 0;
       for (const change of row[2]) {
-        if (!Array.isArray(change) || change.length !== 3 || !integer(change[0]) || change[0] < previousEnd
+        if (!isArray(change) || change.length !== 3 || !integer(change[0]) || change[0] < previousEnd
           || typeof change[1] !== 'string' || typeof change[2] !== 'string'
           || change[0] + change[1].length > text.length || text.sliceString(change[0], change[0] + change[1].length) !== change[1]) {
           throw new Error(t('invalidChangeRange'));
@@ -83,7 +84,7 @@ export function reconstructJournal(source: string, visit?: (row: JournalRow, bef
       }
     }
     events++;
-    visit?.(row as JournalRow, before);
+    visit?.(row as JournalRow, before, events);
   }
   if (!events) throw new Error(t('missingInitialState'));
   return { text: text.toString(), events, incompleteTail };

@@ -181,7 +181,7 @@ export class ReplayController {
 	private schedule(): void {
 		if (this.tick !== undefined || !this.playing || this.disposed) return;
 		const generation = this.tickGeneration;
-		const delay = this.delays[this.sequence]!;
+		const delay = this.delays[this.sequence];
 		this.pauseMs = delay > this.pauseThresholdMs ? delay : null;
 		this.tick = this.clock.set(() => {
 			if (this.disposed || !this.playing || generation !== this.tickGeneration) return;

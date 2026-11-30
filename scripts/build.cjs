@@ -1,12 +1,18 @@
 const esbuild = require('esbuild');
+const { readFileSync } = require('node:fs');
 const path = require('node:path');
 
 const production = process.argv[2] === 'production';
+const otsLicenses = ['client', 'core'].map(name => {
+  const license = readFileSync(path.resolve(__dirname, '..', 'node_modules', '@otskit', name, 'LICENSE'), 'utf8');
+  return `/*!\n${license.trim()}\n*/`;
+}).join('\n');
 
 async function build() {
   const context = await esbuild.context({
     entryPoints: ['plugin/main.ts'],
     bundle: true,
+    banner: { js: otsLicenses },
     plugins: [{
       name: 'worker-source',
       setup(build) {

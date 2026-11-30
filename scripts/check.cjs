@@ -46,6 +46,33 @@ test('Shell scripts have valid Bash syntax', () => {
   }
 });
 
+test('An excluded folder blocks its entire branch, including individually tracked descendants', () => {
+  const { tracksPath, setPathTracking, excludedByFolder } = require('./recording-fixture.cjs');
+  const rules = new Map([['Articles', true], ['Articles/Drafts/Final.md', true], ['Articles/Drafts/Private.md', false]]);
+  const stopped = setPathTracking(rules, 'Articles/Drafts', false);
+  assert.equal(tracksPath(stopped, 'Articles/Published.md'), true);
+  assert.equal(tracksPath(stopped, 'Articles/Drafts/Final.md'), false);
+  assert.equal(excludedByFolder(stopped, 'Articles/Drafts/Final.md'), true);
+  assert.equal(tracksPath(stopped, 'Articles/Drafts/subfolder/New.md'), false);
+  assert.equal(tracksPath(stopped, 'Articles/Drafts-old/Note.md'), true);
+  assert.equal(excludedByFolder(stopped, 'Articles/Drafts'), false);
+  assert.deepEqual(setPathTracking(stopped, 'Articles/Drafts', true), rules);
+  assert.equal(tracksPath(setPathTracking(new Map([['Book/Chapter.md', true]]), 'Book', false), 'Book/Chapter.md'), false);
+});
+
+test('Settings exclusions match exact file paths, whole folders and prefixes of each path component', () => {
+  const { excludesPath } = require('./recording-fixture.cjs');
+  const filters = { paths: new Set(['Articles/Secret.md', 'Book/Drafts']), prefixes: ['_'] };
+  assert.equal(excludesPath(filters, 'Articles/Secret.md'), true);
+  assert.equal(excludesPath(filters, 'Autres/Secret.md'), false);
+  assert.equal(excludesPath(filters, 'Articles/_Brouillon.md'), true);
+  assert.equal(excludesPath(filters, '_Archives/Article.md'), true);
+  assert.equal(excludesPath(filters, 'Book/_Archives/subfolder/Article.md'), true);
+  assert.equal(excludesPath(filters, 'Book/Drafts/subfolder/Chapter.md'), true);
+  assert.equal(excludesPath(filters, 'Book/Drafts2/Chapter.md'), false);
+  assert.equal(excludesPath(filters, 'Book/Other_Archive/Chapter.md'), false);
+});
+
 test('English and French catalogs agree on keys and parameters, with regional language fallback', () => {
   const en = readJson('locales/en.json'), fr = readJson('locales/fr.json');
   const placeholders = value => [...new Set(value.match(/\{\w+\}/g) || [])].sort();

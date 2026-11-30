@@ -37,11 +37,11 @@ export function compareDoomed(selectedText: string, finalText: string): DoomedCo
 
 function pointRanges(points: number[], text: string[], start: number): DoomedRange[] {
 	const offsets = [0];
-	for (const point of text) offsets.push(offsets[offsets.length - 1]! + point.length);
+	for (const point of text) offsets.push(offsets[offsets.length - 1] + point.length);
 	const ranges: DoomedRange[] = [];
 	for (const index of points) {
-		const from = offsets[start + index]!;
-		const to = offsets[start + index + 1]!;
+		const from = offsets[start + index];
+		const to = offsets[start + index + 1];
 		const previous = ranges[ranges.length - 1];
 		if (previous?.to === from) ranges[ranges.length - 1] = { from: previous.from, to };
 		else ranges.push({ from, to });
@@ -78,8 +78,8 @@ function deletedPoints(before: string[], after: string[], inserted?: number[]): 
 			if (++work > DOOMED_LIMITS.work) return null;
 			const diagonal = 2 * index - depth;
 			// On equal frontier positions prefer deletion, consistently with backtracking.
-			const insert = index === 0 || (index !== depth && previous![index - 1]! < previous![index]!);
-			let x = depth === 0 ? 0 : insert ? previous![index]! : previous![index - 1]! + 1;
+			const insert = index === 0 || (index !== depth && previous[index - 1] < previous[index]);
+			let x = depth === 0 ? 0 : insert ? previous[index] : previous[index - 1] + 1;
 			let y = x - diagonal;
 			while (x < before.length && y < after.length && before[x] === after[y]) {
 				if (++work > DOOMED_LIMITS.work) return null;
@@ -101,10 +101,10 @@ function backtrack(trace: Int32Array[], x: number, y: number, inserted?: number[
 	for (let depth = trace.length - 1; depth > 0; depth--) {
 		const diagonal = x - y;
 		const index = (diagonal + depth) / 2;
-		const previous = trace[depth - 1]!;
-		const insert = index === 0 || (index !== depth && previous[index - 1]! < previous[index]!);
+		const previous = trace[depth - 1];
+		const insert = index === 0 || (index !== depth && previous[index - 1] < previous[index]);
 		const previousDiagonal = diagonal + (insert ? 1 : -1);
-		const previousX = previous[insert ? index : index - 1]!;
+		const previousX = previous[insert ? index : index - 1];
 		const previousY = previousX - previousDiagonal;
 		while (x > previousX && y > previousY) { x--; y--; }
 		if (!insert) deleted.push(x - 1);

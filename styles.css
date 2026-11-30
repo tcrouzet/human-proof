@@ -2,10 +2,41 @@
   display: flex;
 }
 
+.nav-files-container :is(.nav-file-title, .nav-folder-title)::after {
+  content: '';
+  display: var(--human-proof-follow-marker, none);
+  inline-size: 6px;
+  block-size: 6px;
+  flex: none;
+  align-self: center;
+  margin-inline-start: var(--size-4-1);
+  border-radius: 50%;
+  background-color: var(--human-proof-follow-color, var(--text-accent));
+  pointer-events: none;
+}
+
 .human-proof-replay {
   display: flex;
   flex-direction: column;
   gap: var(--size-4-2);
+}
+
+:is(.human-proof-analysis, .human-proof-replay, .human-proof-checkpoints) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.human-proof-checkpoint-list {
+  inline-size: 100%;
+  border-collapse: collapse;
+}
+
+.human-proof-checkpoint-list :is(th, td) {
+  padding: var(--size-4-2) var(--size-4-1);
+  border-block-end: 1px solid var(--background-modifier-border);
+  text-align: start;
+  vertical-align: top;
+  overflow-wrap: anywhere;
 }
 
 .human-proof-replay-controls {
@@ -64,7 +95,7 @@
 .human-proof-timeline-plot {
   display: grid;
   grid-template-columns: 8ch minmax(0, 1fr);
-  column-gap: var(--size-4-2);
+  gap: 0 var(--size-4-2);
   font-size: var(--font-ui-small);
 }
 

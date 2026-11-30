@@ -1,7 +1,7 @@
 import { t, getLocale } from '../i18n';
 import { ChangeSet, EditorState } from '@codemirror/state';
 import { EditorView, highlightActiveLine } from '@codemirror/view';
-import { ItemView, type ViewStateResult, type WorkspaceLeaf } from 'obsidian';
+import { ItemView, setIcon, setTooltip, type ViewStateResult, type WorkspaceLeaf } from 'obsidian';
 import { PLAYBACK_RATES, ReplayController } from './controller';
 import { replayRecording } from './journal';
 import { DoomedPresentation } from './doomed-presentation';
@@ -10,6 +10,11 @@ import type { DoomedRange } from './doomed';
 import { DoomedWorker } from './doomed-worker-client';
 
 export const replayViewType = 'human-proof-replay';
+
+interface ViewTimer {
+  window: Window;
+  id: number;
+}
 
 export class ReplayView extends ItemView {
   private path = '';
@@ -28,7 +33,7 @@ export class ReplayView extends ItemView {
   private readonly comparisons = new DoomedWorker();
   private readonly doomed = new DoomedPresentation((text, finalText) => this.comparisons.compare(text, finalText), () => this.requestRender());
   private displayedRanges?: readonly DoomedRange[];
-  private frame?: number;
+  private frame?: ViewTimer;
 
   constructor(leaf: WorkspaceLeaf, private readonly read: (path: string) => Promise<string | null>, private readonly pauseThreshold: () => number, private readonly doomedColor: () => string, private readonly doomedEnabled: () => boolean) {
     super(leaf);
@@ -46,9 +51,14 @@ export class ReplayView extends ItemView {
     this.updateDoomedColor();
     this.message = this.contentEl.createDiv({ attr: { role: 'status' } });
     const controls = this.contentEl.createDiv({ cls: 'human-proof-replay-controls' });
-    this.previous = controls.createEl('button', { text: t('previous') });
-    this.play = controls.createEl('button', { text: t('play') });
-    this.next = controls.createEl('button', { text: t('next') });
+    const iconButton = (icon: string, label: string) => {
+      const button = controls.createEl('button', { cls: 'clickable-icon', attr: { type: 'button' } });
+      this.setControlIcon(button, icon, label);
+      return button;
+    };
+    this.previous = iconButton('skip-back', t('previous'));
+    this.play = iconButton('play', t('play'));
+    this.next = iconButton('skip-forward', t('next'));
     this.timeline = controls.createEl('input', { type: 'range', attr: { min: '0', max: '0', step: '1', 'aria-label': t('replayPosition') } });
     this.rate = controls.createEl('select', { attr: { 'aria-label': t('replaySpeed') } });
     for (const rate of PLAYBACK_RATES) this.rate.createEl('option', { value: String(rate), text: rate + '×' });
@@ -68,8 +78,7 @@ export class ReplayView extends ItemView {
 
   async setState(state: { path?: unknown; sequence?: unknown }, result: ViewStateResult): Promise<void> {
     const generation = ++this.generation;
-    if (this.frame !== undefined) cancelAnimationFrame(this.frame);
-    this.frame = undefined;
+    this.cancelFrame();
     this.unsubscribe?.();
     this.player?.dispose();
     this.doomed.dispose();
@@ -87,8 +96,14 @@ export class ReplayView extends ItemView {
       const { recording, delays, incompleteTail } = replayRecording(source);
       this.incomplete = incompleteTail;
       this.player = new ReplayController(recording, {
-        set: (callback, delay) => setTimeout(callback, delay),
-        clear: handle => clearTimeout(handle as ReturnType<typeof setTimeout>)
+        set: (callback, delay): ViewTimer => {
+          const window = this.contentEl.win;
+          return { window, id: window.setTimeout(callback, delay) };
+        },
+        clear: handle => {
+          const timer = handle as ViewTimer;
+          timer.window.clearTimeout(timer.id);
+        }
       }, delays, this.pauseThreshold() * 1000);
       if (state.sequence !== undefined) {
         if (typeof state.sequence !== 'number' || !Number.isSafeInteger(state.sequence)
@@ -117,8 +132,22 @@ export class ReplayView extends ItemView {
     this.requestRender();
   }
 
+  private setControlIcon(button: HTMLButtonElement, icon: string, label: string): void {
+    if (button.getAttribute('aria-label') === label) return;
+    setIcon(button, icon);
+    setTooltip(button, label);
+    button.setAttribute('aria-label', label);
+  }
+
+  private cancelFrame(): void {
+    if (this.frame) this.frame.window.cancelAnimationFrame(this.frame.id);
+    this.frame = undefined;
+  }
+
   private requestRender(): void {
-    this.frame ??= requestAnimationFrame(() => {
+    if (this.frame) return;
+    const window = this.contentEl.win;
+    const id = window.requestAnimationFrame(() => {
       this.frame = undefined;
       try { this.render(); }
       catch (error) {
@@ -130,6 +159,7 @@ export class ReplayView extends ItemView {
         this.message.setText(t('replayStopped', { error: error instanceof Error ? error.message : String(error) }));
       }
     });
+    this.frame = { window, id };
   }
 
   private render(): void {
@@ -142,7 +172,10 @@ export class ReplayView extends ItemView {
     this.previous.disabled = !valid || state.sequence === 0;
     this.next.disabled = !valid || state.sequence === state.lastSequence;
     this.play.disabled = !valid || state.lastSequence === 0;
-    this.play.setText(state?.playing ? t('pause') : state && state.sequence === state.lastSequence ? t('restart') : t('play'));
+    const atEnd = state && state.sequence === state.lastSequence;
+    if (state?.playing) this.setControlIcon(this.play, 'pause', t('pause'));
+    else if (atEnd) this.setControlIcon(this.play, 'rotate-ccw', t('restart'));
+    else this.setControlIcon(this.play, 'play', t('play'));
     this.timeline.disabled = this.rate.disabled = !valid;
     this.timeline.max = String(state?.lastSequence ?? 0);
     this.timeline.value = String(state?.pendingSequence ?? state?.sequence ?? 0);
@@ -178,8 +211,7 @@ export class ReplayView extends ItemView {
 
   async onClose(): Promise<void> {
     this.generation++;
-    if (this.frame !== undefined) cancelAnimationFrame(this.frame);
-    this.frame = undefined;
+    this.cancelFrame();
     this.unsubscribe?.();
     this.player?.dispose();
     this.doomed.dispose();
