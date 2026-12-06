@@ -38,8 +38,22 @@ test('Checkpoints require edits after the previous submission', async t => {
   recorder.observe(note, insert);
   recorder.observe(note, undo);
   await recorder.flush();
-  const next = await makeCheckpoint(note, await journal(), first);
+  const bytes = await journal();
+  await assert.rejects(makeCheckpoint(note, bytes, first), /jalon/i);
+  const blockHash = '1234'.repeat(16);
+  const next = await makeCheckpoint(note, bytes, first, blockHash);
   assert.ok(next);
+  assert.equal(readCheckpoint(first).previousBlockHash, null);
+  const linked = readCheckpoint(next);
+  assert.equal(linked.format, 'human-proof-checkpoint-v2');
+  assert.equal(linked.previousBlockHash, blockHash);
+  const encode = value => new TextEncoder().encode(JSON.stringify(value)).buffer;
+  assert.throws(() => readCheckpoint(encode({ ...linked, previousBlockHash: null })));
+  const legacy = { ...readCheckpoint(first), format: 'human-proof-checkpoint-v1' };
+  delete legacy.previousBlockHash;
+  assert.equal(readCheckpoint(encode(legacy)).format, 'human-proof-checkpoint-v1');
+  const transition = await makeCheckpoint(note, bytes, encode(legacy), blockHash);
+  assert.equal(readCheckpoint(transition).previousBlockHash, blockHash);
   assert.equal(readCheckpoint(next).textSHA256, readCheckpoint(first).textSHA256);
 });
 

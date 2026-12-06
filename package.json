@@ -1,6 +1,6 @@
 {
   "name": "human-proof",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "description": "Writing process history and provenance for Obsidian.",
   "private": true,
   "main": "main.js",

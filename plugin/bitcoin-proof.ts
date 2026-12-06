@@ -1,6 +1,5 @@
 import { OpenTimestampsBrowserClient } from '@otskit/client/browser';
 import { bytesToHex, DetachedTimestampFile, hexToBytes, OpSHA256, VerificationError, verifyAgainstRawHeader } from '@otskit/core';
-import { requestUrl } from 'obsidian';
 import { t } from './i18n';
 
 export const bitcoinExplorer = 'https://blockstream.info';
@@ -23,11 +22,19 @@ function receiptForDigest(bytes: Uint8Array, digest: string): DetachedTimestampF
   return proof;
 }
 
-async function bitcoinHeader(height: number) {
-  const { text: block } = await requestUrl(`${bitcoinExplorer}/api/block-height/${height}`);
+type ReadText = (url: string) => Promise<string>;
+
+export interface PreviousBlockProof {
+  receipt: ArrayBuffer;
+  digest: string;
+  blockHash: string;
+}
+
+async function bitcoinHeader(height: number, readText: ReadText) {
+  const block = await readText(`${bitcoinExplorer}/api/block-height/${height}`);
   const hash = block.trim().toLowerCase();
   if (!/^[0-9a-f]{64}$/.test(hash)) throw new Error(t('checkpointBitcoinUnavailable'));
-  const { text } = await requestUrl(`${bitcoinExplorer}/api/block/${hash}/header`);
+  const text = await readText(`${bitcoinExplorer}/api/block/${hash}/header`);
   const header = text.trim();
   if (!/^[0-9a-f]{160}$/i.test(header)) throw new Error(t('checkpointBitcoinUnavailable'));
   const bytes = hexToBytes(header);
@@ -36,7 +43,7 @@ async function bitcoinHeader(height: number) {
   return { hash, bytes };
 }
 
-export async function checkBitcoinReceipt(receipt: ArrayBuffer, digest: string): Promise<(BitcoinAnchor & { receipt: ArrayBuffer }) | null> {
+export async function checkBitcoinReceipt(receipt: ArrayBuffer, digest: string, readText: ReadText, expectedHash?: string): Promise<(BitcoinAnchor & { receipt: ArrayBuffer }) | null> {
   let bytes: Uint8Array = new Uint8Array(receipt);
   let proof = receiptForDigest(bytes, digest);
   if (!proof.timestamp.hasBitcoinAttestation()) {
@@ -58,8 +65,9 @@ export async function checkBitcoinReceipt(receipt: ArrayBuffer, digest: string):
   const heights = [...roots.keys()].sort((a, b) => a - b);
   let unavailable = heights.length > maxBlockChecks;
   for (const height of heights.slice(0, maxBlockChecks)) {
-    const header = await bitcoinHeader(height).catch(() => undefined);
+    const header = await bitcoinHeader(height, readText).catch(() => undefined);
     if (!header) { unavailable = true; continue; }
+    if (expectedHash && header.hash !== expectedHash) continue;
     for (const root of roots.get(height) ?? []) {
       try {
         const time = verifyAgainstRawHeader(root, header.bytes);
@@ -70,4 +78,9 @@ export async function checkBitcoinReceipt(receipt: ArrayBuffer, digest: string):
     }
   }
   throw new Error(t(unavailable ? 'checkpointBitcoinUnavailable' : 'checkpointBitcoinInvalid'));
+}
+
+export async function verifyPreviousBlock(proof: PreviousBlockProof, readText: ReadText, currentHeight?: number): Promise<void> {
+  const block = await checkBitcoinReceipt(proof.receipt, proof.digest, readText, proof.blockHash);
+  if (!block || (currentHeight !== undefined && block.height >= currentHeight)) throw new Error(t('checkpointMismatch'));
 }

@@ -5,7 +5,7 @@ const { buildSync } = require('esbuild');
 
 const root = path.resolve(__dirname, '..');
 const bundle = buildSync({
-  stdin: { contents: "export * from './plugin/capture'; export * from './plugin/history'; export * from './plugin/journal'; export * from './plugin/analysis'; export * from './plugin/statistics'; export * from './plugin/timeline'; export * from './plugin/tracking'; export * from './plugin/checkpoints'; export * from './plugin/i18n'; export * from './plugin/replay/journal'; export * from './plugin/replay/controller'; export * from './plugin/replay/doomed'; export * from './plugin/replay/doomed-presentation';", resolveDir: root, loader: 'ts' },
+  stdin: { contents: "export * from './plugin/capture'; export * from './plugin/history'; export * from './plugin/journal'; export * from './plugin/analysis'; export * from './plugin/statistics'; export * from './plugin/timeline'; export * from './plugin/tracking'; export * from './plugin/checkpoints'; export * from './plugin/bitcoin-proof'; export * from './plugin/i18n'; export * from './plugin/replay/journal'; export * from './plugin/replay/controller'; export * from './plugin/replay/doomed'; export * from './plugin/replay/doomed-presentation';", resolveDir: root, loader: 'ts' },
   bundle: true, write: false, format: 'cjs', platform: 'node', external: ['@codemirror/state']
 }).outputFiles[0].text;
 const loaded = { exports: {} };

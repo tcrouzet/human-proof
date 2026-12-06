@@ -31,6 +31,8 @@
   "checkpointBitcoinBlock": "Bloc {height}",
   "checkpointAttestedDate": "Existait au plus tard le {date}",
   "checkpointViewBitcoinBlock": "Voir le bloc sur Blockstream",
+  "checkpointWaitingForPrevious": "Le prochain envoi attend la confirmation Bitcoin du jalon précédent.",
+  "checkpointAfterBlock": "Après le bloc du jalon précédent",
   "checkpointSending": "Envoi à OpenTimestamps…",
   "checkpointOffline": "Une connexion Internet est nécessaire pour horodater le jalon.",
   "checkpointSendFailed": "OpenTimestamps n’a pas renvoyé de reçu.",

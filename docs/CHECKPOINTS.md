@@ -2,7 +2,11 @@
 
 Ouvre **Human Proof → Jalons d’écriture** depuis la palette de commandes pour afficher les jalons du coffre, ou depuis le menu d’une note pour afficher ceux de cette note. Chaque ligne affiche la période couverte et l’état de la preuve Bitcoin. Une fois la preuve vérifiée, la ligne indique aussi la date attestée et le numéro du bloc, avec un lien vers Blockstream.
 
-En mode manuel, le bouton **Envoyer un jalon** s’active dès qu’une nouvelle modification est enregistrée dans le journal. Human Proof termine les écritures déjà en attente, fige l’état que Replay reconstruit depuis le journal et envoie une empreinte du manifeste à OpenTimestamps. Un envoi exige une modification du texte depuis le dernier envoi réussi. Une modification suivie d’une annulation compte dans l’historique d’écriture.
+En mode manuel, le bouton **Envoyer un jalon** s’active quand le journal contient une nouvelle modification et que le jalon précédent, s’il existe, a reçu sa confirmation Bitcoin. Human Proof termine les écritures déjà en attente, fige l’état que Replay reconstruit depuis le journal et envoie une empreinte du manifeste à OpenTimestamps. Un envoi exige une modification du texte depuis le dernier envoi réussi. Une modification suivie d’une annulation compte dans l’historique d’écriture.
+
+Le premier manifeste v2 porte une empreinte de bloc précédent nulle si la note commence son historique de jalons. Pour chaque envoi suivant, Human Proof inscrit dans `previousBlockHash` le hash du bloc Bitcoin qui confirme le reçu du jalon précédent, y compris si celui-ci est au format v1. Le plugin vérifie ce reçu contre le bloc avant l’envoi. Tant que la confirmation manque, l’écriture continue et les modifications s’accumulent dans le journal. En mode automatique, la prochaine tentative reprend le journal courant à la fréquence réglée. À la réouverture du coffre, Human Proof repère aussi les notes suivies dont le journal a grandi depuis leur dernier jalon confirmé.
+
+Lors de la confirmation du nouveau jalon, Human Proof vérifie à nouveau le reçu du prédécesseur et exige que le bloc du nouveau reçu soit de hauteur strictement supérieure. Ces deux blocs bornent la constitution du manifeste. Les heures de frappe restent celles de l’appareil. Les manifestes v1 gardent leur preuve d’origine.
 
 Chaque jalon couvre les entrées du journal entre deux soumissions réussies. Le premier couvre les entrées depuis le début du journal. Après un échec, la tentative suivante repart du dernier état soumis avec succès et prend un nouvel instantané du journal courant.
 

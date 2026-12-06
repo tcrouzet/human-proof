@@ -9,6 +9,8 @@ export class CheckpointView extends ItemView {
   private generation = 0;
   private sending = false;
   private refreshPending = false;
+  private previousConfirmed = false;
+  private editedSinceProbe = false;
   private submitButton?: HTMLButtonElement;
 
   constructor(leaf: WorkspaceLeaf, private readonly store: CheckpointStore,
@@ -40,7 +42,8 @@ export class CheckpointView extends ItemView {
 
   editsSaved(path: string): void {
     if (path === this.path && this.submitButton && !this.sending && this.manualMode()) {
-      this.submitButton.disabled = false;
+      this.editedSinceProbe = true;
+      if (this.previousConfirmed) this.submitButton.disabled = false;
     }
   }
 
@@ -93,10 +96,16 @@ export class CheckpointView extends ItemView {
     const controls = path && this.manualMode() ? this.contentEl.createDiv({ cls: 'human-proof-replay-controls' }) : undefined;
     const summary = this.contentEl.createEl('p', { text: message, attr: { role: 'status' } });
     if (controls) {
+      this.previousConfirmed = false;
+      this.editedSinceProbe = false;
       const button = this.submitButton = controls.createEl('button', { text: t('submitCheckpoint'), attr: { type: 'button' } });
       button.disabled = true;
       void this.store.prepare(path).then(checkpoint => {
-        if (checkpoint && active() && this.submitButton === button && !this.sending) button.disabled = false;
+        if (!active() || this.submitButton !== button || this.sending) return;
+        this.previousConfirmed = checkpoint !== 'waiting';
+        if (checkpoint === 'waiting') {
+          if (!message) summary.setText(t('checkpointWaitingForPrevious'));
+        } else button.disabled = !checkpoint && !this.editedSinceProbe;
       }).catch(error => {
         if (active() && this.submitButton === button) summary.setText(error instanceof Error ? error.message : String(error));
       });
@@ -136,6 +145,10 @@ export class CheckpointView extends ItemView {
           proof.setText(t('checkpointUnreadable'));
         } else if (bitcoin) {
           proof.createDiv({ text: t('checkpointStateVerified') });
+          if (manifest.previousBlockHash) {
+            proof.createDiv().createEl('a', { text: t('checkpointAfterBlock'), href: `${bitcoinExplorer}/block/${manifest.previousBlockHash}`,
+              attr: { target: '_blank', rel: 'noopener noreferrer' } });
+          }
           proof.createEl('a', {
             text: t('checkpointBitcoinBlock', { height: bitcoin.height.toLocaleString(locale) }),
             href: `${bitcoinExplorer}/block/${bitcoin.hash}`,

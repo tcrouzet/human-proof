@@ -1,5 +1,5 @@
 import type { DataAdapter } from 'obsidian';
-import type { BitcoinAnchor } from './bitcoin-proof';
+import type { BitcoinAnchor, PreviousBlockProof } from './bitcoin-proof';
 import { readCheckpoint, sha256, type CheckpointManifest } from './checkpoints';
 import { checkpointRoot, journalPath, validVaultFolder } from './history';
 import { getLocale, t } from './i18n';
@@ -9,6 +9,7 @@ import type { ManifestRequest, ManifestResult } from './checkpoint-worker';
 export interface CheckpointEntry {
   note: string;
   id: string;
+  latest: boolean;
   manifest: CheckpointManifest | null;
   previousSubmission?: CheckpointManifest | null;
   bitcoin: BitcoinAnchor | null;
@@ -53,6 +54,11 @@ export class CheckpointStore {
     return (await this.adapter.exists(path)) ? this.adapter.readBinary(path) : null;
   }
 
+  async hasLaterEntries(note: string, submittedBytes: number): Promise<boolean> {
+    const stat = await this.adapter.stat(journalPath(note, this.configDir));
+    return stat?.type === 'file' && stat.size > submittedBytes;
+  }
+
   private async manifests(note: string) {
     const directory = this.directory(note);
     if (!(await this.adapter.exists(directory))) return [];
@@ -83,11 +89,11 @@ export class CheckpointStore {
       const path = directory.slice(checkpointRoot.length + 1);
       if (!/\.md$/i.test(path) || !validVaultFolder(path, this.configDir)) continue;
       let previousSubmission: CheckpointManifest | null | undefined;
-      for (const file of manifestsIn(files)) {
-        if (!file.hasReceipt) continue;
+      const submitted = manifestsIn(files).filter(file => file.hasReceipt);
+      for (const file of submitted) {
         const manifest = await this.adapter.readBinary(file.path).then(readCheckpoint).catch(() => null);
         const bitcoin = file.hasBitcoinDetails ? await this.readBitcoinAnchor(file.path) : null;
-        entries.push({ note: path, id: file.id, manifest, previousSubmission, bitcoin });
+        entries.push({ note: path, id: file.id, latest: file === submitted[submitted.length - 1], manifest, previousSubmission, bitcoin });
         previousSubmission = manifest;
       }
     }
@@ -134,28 +140,38 @@ export class CheckpointStore {
     const lastId = files[files.length - 1]?.id;
     const submitted = files.reverse().find(file => file.hasReceipt);
     const previous = submitted ? await this.read(note, submitted.id) : null;
+    const anchor = submitted?.hasBitcoinDetails ? await this.readBitcoinAnchor(submitted.path) : null;
+    if (submitted && !anchor) return 'waiting' as const;
     const journal = await this.history(note);
     if (!journal) {
       if (previous) throw new Error(t('noHistory'));
       return null;
     }
-    const bytes = await this.runManifestWorker({ kind: 'prepare', note, journal, previous: previous?.bytes ?? null, locale: getLocale() });
+    const bytes = await this.runManifestWorker({ kind: 'prepare', note, journal, previousBlockHash: anchor?.hash ?? null, previous: previous?.bytes ?? null, locale: getLocale() });
     if (!bytes) return null;
     const id = String(lastId ? Number(lastId) + 1 : 1).padStart(8, '0');
-    return { id, bytes };
+    const previousProof = previous && anchor ? {
+      digest: await sha256(previous.bytes), receipt: await this.readReceipt(note, previous.id), blockHash: anchor.hash
+    } : null;
+    return { id, bytes, previousProof };
   }
 
-  async verify(note: string, id: string): Promise<void> {
+  async verify(note: string, id: string): Promise<PreviousBlockProof | null> {
     const stored = await this.read(note, id);
     const journal = await this.history(note);
     if (!journal) throw new Error(t('noHistory'));
     const earlier = (await this.manifests(note)).reverse().filter(file => file.id < id);
     let previous: ArrayBuffer | null = null;
+    let previousProof: PreviousBlockProof | null = null;
     if (stored.manifest.previous) {
       for (const file of earlier) {
+        if (!file.hasReceipt && stored.manifest.format === 'human-proof-checkpoint-v2') continue;
         const bytes = await this.adapter.readBinary(file.path);
         if (await sha256(bytes) === stored.manifest.previous) {
           previous = bytes;
+          if (stored.manifest.previousBlockHash) {
+            previousProof = { digest: stored.manifest.previous, receipt: await this.readReceipt(note, file.id), blockHash: stored.manifest.previousBlockHash };
+          }
           break;
         }
         if (file.hasReceipt) break;
@@ -164,6 +180,7 @@ export class CheckpointStore {
       throw new Error(t('checkpointMismatch'));
     }
     await this.runManifestWorker({ kind: 'verify', manifest: stored.manifest, journal, previous, locale: getLocale() });
+    return previousProof;
   }
 
   private async writeNewFile(path: string, bytes: ArrayBuffer): Promise<void> {

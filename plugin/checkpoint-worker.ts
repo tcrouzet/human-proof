@@ -1,7 +1,7 @@
 import { makeCheckpoint, verifyCheckpoint, verifyCheckpointLink, type CheckpointManifest } from './checkpoints';
 import { setLocale, type Locale } from './i18n';
 
-export type ManifestRequest = ({ kind: 'prepare'; note: string } | { kind: 'verify'; manifest: CheckpointManifest }) & {
+export type ManifestRequest = ({ kind: 'prepare'; note: string; previousBlockHash: string | null } | { kind: 'verify'; manifest: CheckpointManifest }) & {
   journal: ArrayBuffer;
   previous: ArrayBuffer | null;
   locale: Locale;
@@ -23,7 +23,7 @@ async function respond(data: ManifestRequest): Promise<void> {
       scope.postMessage({ bytes: null });
       return;
     }
-    const bytes = await makeCheckpoint(data.note, journal, previous);
+    const bytes = await makeCheckpoint(data.note, journal, previous, data.previousBlockHash);
     scope.postMessage({ bytes }, bytes ? [bytes] : undefined);
   } catch (error) {
     scope.postMessage({ error: error instanceof Error ? error.message : String(error) });

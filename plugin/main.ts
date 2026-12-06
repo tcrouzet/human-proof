@@ -72,7 +72,12 @@ export default class HumanProofPlugin extends Plugin {
       if (!this.recorder) return Promise.reject(new Error(t('checkpointStorageUnavailable')));
       return this.recorder.withDurableHistory(work);
     };
-    const verifier = new CheckpointVerifier(checkpoints, this.app.vault, durable, paths => this.refreshCheckpoints(paths));
+    const verifier = new CheckpointVerifier(checkpoints, this.app.vault, durable, paths => this.refreshCheckpoints(paths),
+      async (file, submittedBytes) => {
+        if (this.timestampMode === 'automatic' && this.isTracked(file.path) && await checkpoints.hasLaterEntries(file.path, submittedBytes)) {
+          this.checkpointSender?.enqueue(file);
+        }
+      });
     this.register(() => verifier.close());
     this.registerDomEvent(window, 'online', () => verifier.request());
     const sender = new CheckpointSender(checkpoints, durable, file => this.timestampMode === 'automatic' && file.extension.toLowerCase() === 'md'

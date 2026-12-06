@@ -31,6 +31,8 @@
   "checkpointBitcoinBlock": "Block {height}",
   "checkpointAttestedDate": "Existed by {date}",
   "checkpointViewBitcoinBlock": "View block on Blockstream",
+  "checkpointWaitingForPrevious": "The next submission is waiting for Bitcoin to confirm the previous checkpoint.",
+  "checkpointAfterBlock": "After the previous checkpoint’s block",
   "checkpointSending": "Sending to OpenTimestamps…",
   "checkpointOffline": "An internet connection is required to timestamp the checkpoint.",
   "checkpointSendFailed": "OpenTimestamps did not return a receipt.",

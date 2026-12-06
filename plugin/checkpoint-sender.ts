@@ -1,6 +1,7 @@
 import { OpenTimestampsBrowserClient } from '@otskit/client/browser';
 import { Notice, type TFile } from 'obsidian';
 import { CheckpointStore } from './checkpoint-store';
+import { checkPreviousBlock } from './bitcoin-client';
 import { sha256 } from './checkpoints';
 import { t } from './i18n';
 
@@ -43,7 +44,13 @@ export class CheckpointSender {
       const path = file.path;
       const checkpoint = await this.durable(() => this.store.prepare(path));
       if (!checkpoint) return false;
+      if (checkpoint === 'waiting') {
+        if (!automatic) throw new Error(t('checkpointWaitingForPrevious'));
+        if (this.interval !== undefined && this.eligible(file)) this.pending.add(file);
+        return false;
+      }
       if (!navigator.onLine) throw new Error(t('checkpointOffline'));
+      if (checkpoint.previousProof) await checkPreviousBlock(checkpoint.previousProof);
       const digest = await sha256(checkpoint.bytes);
       if (automatic && (this.interval === undefined || !this.eligible(file))) return false;
       const receipt = await this.client.stamp(digest).catch(() => {

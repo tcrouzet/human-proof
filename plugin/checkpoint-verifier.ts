@@ -1,5 +1,5 @@
-import type { Vault } from 'obsidian';
-import { checkBitcoinReceipt } from './bitcoin-proof';
+import type { TFile, Vault } from 'obsidian';
+import { checkReceipt, checkPreviousBlock } from './bitcoin-client';
 import type { CheckpointStore } from './checkpoint-store';
 import { sha256 } from './checkpoints';
 
@@ -12,11 +12,13 @@ export class CheckpointVerifier {
   private scheduledAt = Infinity;
   private running = false;
   private requested = false;
+  private recoverOnOpen = true;
   private closed = false;
 
   constructor(private readonly store: CheckpointStore, private readonly vault: Vault,
     private readonly durable: <T>(work: () => Promise<T>) => Promise<T>,
-    private readonly refresh: (paths: ReadonlySet<string>) => void) {}
+    private readonly refresh: (paths: ReadonlySet<string>) => void,
+    private readonly resumeEdits: (file: TFile, submittedBytes: number) => Promise<void>) {}
 
   issue(note: string, id: string): string | undefined {
     return this.issues.get(`${note}/${id}`);
@@ -51,10 +53,14 @@ export class CheckpointVerifier {
     let retry = false;
     try {
       if (!navigator.onLine) { retry = true; return; }
-      for (const { note, id, manifest, bitcoin } of await this.store.list()) {
+      for (const { note, id, manifest, bitcoin, latest } of await this.store.list()) {
         if (this.closed) return;
-        if (!manifest || bitcoin) continue;
+        if (!manifest || (bitcoin && !(this.recoverOnOpen && latest))) continue;
         const file = this.vault.getFileByPath(note);
+        if (bitcoin) {
+          if (file) await this.resumeEdits(file, manifest.journal.bytes);
+          continue;
+        }
         const path = () => file?.path ?? note;
         const key = `${note}/${id}`;
         try {
@@ -65,18 +71,19 @@ export class CheckpointVerifier {
           });
           if (this.closed) return;
           const digest = await sha256(bytes);
-          const block = await checkBitcoinReceipt(receipt, digest);
+          const block = await checkReceipt(receipt, digest);
           if (this.closed) return;
-          const resolved = block && await this.durable(async () => {
-            if (this.closed) return false;
-            const current = path();
-            await this.store.verify(current, id);
-            if (this.closed) return false;
-            await this.store.saveBitcoinReceipt(current, id, digest, block);
-            return true;
-          });
-          if (resolved) changed.add(path());
-          else retry = true;
+          if (block) {
+            const previousProof = await this.durable(() => this.store.verify(path(), id));
+            if (previousProof) await checkPreviousBlock(previousProof, block.height);
+            if (this.closed) return;
+            await this.durable(async () => {
+              if (!this.closed) await this.store.saveBitcoinReceipt(path(), id, digest, block);
+            });
+            if (this.closed) return;
+            changed.add(path());
+            if (file && latest) await this.resumeEdits(file, manifest.journal.bytes);
+          } else retry = true;
           if (this.issues.delete(key)) changed.add(path());
         } catch (error) {
           retry = true;
@@ -85,6 +92,7 @@ export class CheckpointVerifier {
           this.issues.set(key, issue);
         }
       }
+      this.recoverOnOpen = false;
     } catch (error) {
       retry = true;
       console.error('Human Proof', error);

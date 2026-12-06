@@ -3,7 +3,8 @@ import { reconstructJournal } from './journal';
 import { validVaultFolder } from './history';
 
 export interface CheckpointManifest {
-  format: 'human-proof-checkpoint-v1';
+  format: 'human-proof-checkpoint-v1' | 'human-proof-checkpoint-v2';
+  previousBlockHash?: string | null;
   note: string;
   createdAt: string;
   previous: string | null;
@@ -23,7 +24,9 @@ const positiveInteger = (value: unknown) => typeof value === 'number' && Number.
 
 export function readCheckpoint(bytes: ArrayBuffer): CheckpointManifest {
   const value = JSON.parse(decode(bytes)) as Partial<CheckpointManifest> | null;
-  if (!value || value.format !== 'human-proof-checkpoint-v1' || !validVaultFolder(value.note) || !/\.md$/i.test(value.note)
+  if (!value || (value.format !== 'human-proof-checkpoint-v1' && value.format !== 'human-proof-checkpoint-v2')
+    || (value.format === 'human-proof-checkpoint-v2' && (value.previous === null ? value.previousBlockHash !== null : !hash(value.previousBlockHash)))
+    || (value.format === 'human-proof-checkpoint-v1' && value.previousBlockHash !== undefined) || !validVaultFolder(value.note) || !/\.md$/i.test(value.note)
     || typeof value.createdAt !== 'string' || !Number.isFinite(Date.parse(value.createdAt))
     || (value.previous !== null && !hash(value.previous)) || !hash(value.textSHA256)
     || !value.journal || !positiveInteger(value.journal.bytes) || !positiveInteger(value.journal.events) || !hash(value.journal.sha256)) {
@@ -38,7 +41,7 @@ function snapshot(journal: ArrayBuffer, visit?: Parameters<typeof reconstructJou
   return state;
 }
 
-export async function makeCheckpoint(note: string, journal: ArrayBuffer, previous: ArrayBuffer | null): Promise<ArrayBuffer | null> {
+export async function makeCheckpoint(note: string, journal: ArrayBuffer, previous: ArrayBuffer | null, previousBlockHash: string | null = null): Promise<ArrayBuffer | null> {
   if (!validVaultFolder(note) || !/\.md$/i.test(note)) throw new Error(t('invalidNotePath'));
   const priorManifest = previous ? readCheckpoint(previous) : null;
   if (priorManifest) {
@@ -52,8 +55,10 @@ export async function makeCheckpoint(note: string, journal: ArrayBuffer, previou
     edited = kind !== '=' || content !== before.toString();
   });
   if (!edited) return null;
+  if (previous ? !hash(previousBlockHash) : previousBlockHash !== null) throw new Error(t('checkpointMismatch'));
   const manifest: CheckpointManifest = {
-    format: 'human-proof-checkpoint-v1',
+    format: 'human-proof-checkpoint-v2',
+    previousBlockHash,
     note,
     createdAt: new Date().toISOString(),
     previous: previous ? await sha256(previous) : null,
