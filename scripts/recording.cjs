@@ -316,7 +316,8 @@ test('Renaming a note follows its path and preserves an occupied destination', a
   assert.equal(reconstructJournal(await store.read('Content/Autre.md')).text, 'Autre');
 });
 
-test('Replay skips gaps strictly above the configured threshold and clears the pause message', { timeout: 3000 }, async t => {
+test('Replay holds each long pause for three seconds at the recorded position regardless of speed', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const decoded = replayRecording(encodeRows([[2, 0, ''], ['+', 5000, 0, 'a'], ['+', 5001, 1, 'b']]));
   const player = new ReplayController(decoded.recording, { set: setTimeout, clear: clearTimeout }, decoded.delays);
   t.after(() => player.dispose());
@@ -325,19 +326,17 @@ test('Replay skips gaps strictly above the configured threshold and clears the p
   assert.equal(player.state.pauseMs, null, 'Exactly five seconds is not skipped');
   player.pause();
   player.setPauseThreshold(4999);
-  const advanced = new Promise(resolve => {
-    const unsubscribe = player.subscribe(() => {
-      if (player.state.sequence !== 1) return;
-      unsubscribe();
-      player.pause();
-      resolve();
-    });
-  });
   player.play();
   assert.equal(player.state.pauseMs, 5000);
   assert.equal(player.state.text, '');
-  await advanced;
+  t.mock.timers.tick(1000);
+  player.setRate(32);
+  t.mock.timers.tick(1999);
+  assert.equal(player.state.text, '');
+  t.mock.timers.tick(1);
   assert.equal(player.state.text, 'a');
+  assert.equal(player.state.pauseMs, 5001);
+  player.pause();
   assert.equal(player.state.pauseMs, null);
   player.setPauseThreshold(5000);
   player.play();
@@ -700,4 +699,68 @@ test('Disabling deleted passage highlights cancels pending results and re-enabli
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(doomed.display.ranges, [{ from: 1, to: 2 }]);
   } finally { doomed.dispose(); player.dispose(); }
+});
+
+test('Portable export validates receipts, separates uncovered edits and replays without a vault', async () => {
+  const { DetachedTimestampFile, OpSHA256, makePending, makeBitcoin } = require('@otskit/core');
+  const { createHash } = require('node:crypto');
+  const { makeRecordingExport, validateRecordingExport } = require('./recording-fixture.cjs');
+  const hash = bytes => createHash('sha256').update(bytes).digest();
+  const encode = text => new TextEncoder().encode(text).buffer;
+  const note = 'Article.md';
+  const first = encodeRows([[2, 0, ''], ['+', 200, 0, 'É']]);
+  const second = first + encodeRows([['+', 100, 1, 'à']]);
+  const journal = second + encodeRows([['+', 500, 2, '!']]);
+  const headers = new Map();
+  function checkpoint(bytes, height) {
+    const receipt = DetachedTimestampFile.fromBytes(new OpSHA256(), new Uint8Array(bytes));
+    const header = Buffer.alloc(80);
+    header.set(receipt.fileDigest(), 36);
+    header.writeUInt32LE(1600000000, 68);
+    const block = hash(hash(header)).reverse().toString('hex');
+    headers.set('/api/block-height/' + height, block);
+    headers.set('/api/block/' + block + '/header', header.toString('hex'));
+    receipt.timestamp.addAttestation(makeBitcoin(height));
+    return { block, entry: { manifest: new TextDecoder().decode(bytes), receipt: Buffer.from(receipt.serializeToBytes()).toString('base64') } };
+  }
+  const read = async url => {
+    const parsed = new URL(url);
+    assert.equal(parsed.origin, 'https://blockstream.info');
+    return headers.get(parsed.pathname);
+  };
+  const manifest1 = await makeCheckpoint(note, encode(first), null);
+  const a = checkpoint(manifest1, 150);
+  const manifest2 = await makeCheckpoint(note, encode(second), manifest1, a.block);
+  const b = checkpoint(manifest2, 160);
+  const check = (bundle, fetch = read) => validateRecordingExport(JSON.stringify(bundle), fetch);
+  const pack = await makeRecordingExport(note, journal, [a.entry, b.entry]);
+  const report = await check(pack);
+  assert.deepEqual(report.proofs.map(row => row.block.height), [150, 160]);
+  assert.equal(report.verifiedEvents, 3);
+  assert.equal(report.events, 4);
+  const { recording, delays } = replayRecording(report.journal);
+  assert.equal(new ReplayController(recording, { set: setTimeout, clear: clearTimeout }, delays).finalText, 'Éà!');
+  assert.equal(analyzeWriting(report.journal, 5000).lastTime, 800);
+  const offline = await check(pack, async () => { throw Error('offline'); });
+  assert.equal(offline.verifiedEvents, 0);
+  assert.deepEqual(offline.proofs.map(row => row.status), ['unavailable', 'unavailable']);
+  await assert.rejects(check({ ...pack, journal: journal + '\n' }));
+  await assert.rejects(check(await makeRecordingExport(note, journal.replace('É', 'E'), pack.checkpoints)));
+  await assert.rejects(check({ ...pack, checkpoints: [b.entry] }));
+  await assert.rejects(check({ ...pack, checkpoints: [{ ...a.entry, receipt: b.entry.receipt }] }));
+  const wrongLink = await makeCheckpoint(note, encode(second), manifest1, 'f'.repeat(64));
+  await assert.rejects(check({ ...pack, checkpoints: [a.entry, checkpoint(wrongLink, 180).entry] }));
+  await assert.rejects(check({ ...pack, checkpoints: [a.entry, checkpoint(manifest2, 149).entry] }));
+  const pending = DetachedTimestampFile.fromBytes(new OpSHA256(), new Uint8Array(manifest1));
+  pending.timestamp.addAttestation(makePending('https://example.invalid'));
+  let queries = 0;
+  const receipt = Buffer.from(pending.serializeToBytes()).toString('base64');
+  const waiting = await check({ ...pack, checkpoints: [{ ...a.entry, receipt }] }, async () => { queries++; throw Error(); });
+  assert.equal(queries, 0);
+  assert.equal(waiting.proofs[0].status, 'pending');
+  assert.equal(waiting.verifiedEvents, 0);
+  assert.equal((await check({ ...pack, checkpoints: [] })).verifiedEvents, 0);
+  await assert.rejects(makeRecordingExport(note, journal.trimEnd(), []));
+  const truncated = journal.trimEnd();
+  await assert.rejects(check({ ...pack, journal: truncated, journalSHA256: hash(truncated).toString('hex') }));
 });

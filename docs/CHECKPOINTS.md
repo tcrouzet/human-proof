@@ -25,3 +25,11 @@ Human Proof vérifie automatiquement les reçus à l’ouverture du coffre, apr�
 Lorsque l’attestation est disponible, Human Proof vérifie le lien entre le manifeste et l’en-tête du bloc obtenu auprès de Blockstream. Il vérifie aussi que le journal, le texte reconstitué et le lien avec le jalon précédent correspondent au manifeste. La liste se met à jour après ces contrôles. Le numéro du bloc, sa date et le reçu complété sont conservés avec le jalon. Seuls le numéro et le hash du bloc sont demandés à Blockstream.
 
 Un reçu confirmé établit l’existence du contenu lié au manifeste au plus tard à la date attestée. Plusieurs reçus et des préfixes compatibles permettent de vérifier la continuité des étapes. L’attribution d’auteur reste distincte de l’horodatage, et la date déclarée par l’appareil reste distincte de la date attestée.
+
+## Vérification d’un export
+
+Le fichier JSON `.humanproof` au format `human-proof-export-v1` contient le chemin déclaré de la note, le journal intégral en texte UTF-8, son SHA-256 et la liste chronologique des jalons soumis. Chaque élément conserve le texte exact du manifeste et le reçu OpenTimestamps en base64, dans sa version confirmée lorsqu’elle est disponible. Les changements de nom entre deux jalons restent possibles.
+
+Le vérificateur reconstruit le journal, contrôle chaque préfixe et son texte, vérifie les liens entre les manifestes et recherche les en-têtes Bitcoin sur Blockstream. Il calcule la couverture à partir des reçus fournis. Le nom de la note et les heures de frappe restent déclaratifs. Un destinataire ne peut pas savoir si l’expéditeur a omis la fin d’un autre enregistrement plus long. Une incohérence d’intégrité interrompt l’ouverture. Une confirmation absente ou inaccessible laisse l’analyse et le Replay disponibles.
+
+Depuis les sources, après `npm ci`, la commande `node scripts/verify-checkpoint.cjs "/chemin/article.humanproof"` effectue les mêmes vérifications. Le code de sortie vaut 0 si le journal fourni est entièrement couvert, 2 si une partie reste sans attestation vérifiée, et 1 si la lecture ou la vérification échoue.

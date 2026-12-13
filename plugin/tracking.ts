@@ -56,3 +56,21 @@ export function excludesPath(filters: CaptureExclusions, path: string): boolean 
   return false;
 }
 
+
+export function pausedMarkerPaths(rules: ReadonlyMap<string, boolean>, filters: CaptureExclusions, notes: Iterable<string>): Set<string> {
+  const paused = new Set<string>();
+  for (const note of notes) {
+    if (tracksPath(rules, note) && !excludesPath(filters, note)) continue;
+    let marker = note;
+    let path = '';
+    for (const part of note.split('/')) {
+      path = path ? path + '/' + part : part;
+      if (rules.get(path) === false || excludesPath(filters, path)) {
+        marker = path;
+        break;
+      }
+    }
+    paused.add(marker);
+  }
+  return paused;
+}

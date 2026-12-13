@@ -103,3 +103,74 @@ test('English and French catalogs agree on keys and parameters, with regional la
     assert.equal(t('ime'), 'Saisie par composition (IME)');
   } finally { setLocale(previous); }
 });
+
+test('Changing notes removes only the temporary Human Proof pane, including during an open', async () => {
+  const { NotePanel } = require('./recording-fixture.cjs');
+  const a = { path: 'A.md' }, b = { path: 'B.md' };
+  const editor = { type: 'markdown' };
+  const inspector = { type: 'outline' };
+  const leaves = new Set([editor, inspector]);
+  const revealed = [];
+  let waitForLoad;
+  const workspace = {
+    getLeavesOfType: type => [...leaves].filter(leaf => leaf.type === type),
+    getLeaf(mode, direction) {
+      assert.deepEqual([mode, direction], ['split', 'vertical']);
+      const leaf = {
+        getRoot: () => workspace,
+        getViewState: () => ({ type: leaf.type, state: leaf.state }),
+        async setViewState({ type, state }) {
+          leaf.type = type;
+          leaf.state = state;
+          await waitForLoad;
+        },
+        detach: () => leaves.delete(leaf)
+      };
+      leaves.add(leaf);
+      return leaf;
+    },
+    revealLeaf: async leaf => { revealed.push(leaf); }
+  };
+  const panel = () => new NotePanel(workspace, ['analysis', 'replay'], path => path === b.path ? b : a);
+  const first = panel();
+  await first.open('analysis', a.path);
+  first.noteActivated(null);
+  first.noteActivated(a);
+  await first.open('replay', a.path, 7);
+  assert.equal(revealed[0], revealed[1]);
+  assert.equal(leaves.size, 3);
+
+  const reopened = panel();
+  reopened.restore();
+  reopened.noteActivated(b);
+  assert.deepEqual([...leaves], [editor, inspector]);
+
+  let finish;
+  waitForLoad = new Promise(resolve => { finish = resolve; });
+  const opening = reopened.open('analysis', a.path);
+  await Promise.resolve();
+  reopened.noteActivated(b);
+  finish();
+  await opening;
+  assert.equal(revealed.length, 2);
+  assert.deepEqual([...leaves], [editor, inspector]);
+});
+
+test('Paused markers require a retained journal and group notes under the stopped project', async () => {
+  const { pausedMarkerPaths, setPathTracking, listRecordedNotes } = require('./recording-fixture.cjs');
+  const listings = new Map([
+    ['.humanproof', { folders: ['.humanproof/Roman', '.humanproof/.humanproof'], files: ['.humanproof/Notes.jsonl'] }],
+    ['.humanproof/Roman', { folders: [], files: ['.humanproof/Roman/A.jsonl', '.humanproof/Roman/B.jsonl'] }]
+  ]);
+  const notes = await listRecordedNotes({ list: async folder => listings.get(folder) });
+  assert.deepEqual([...notes], ['Notes.md', 'Roman/A.md', 'Roman/B.md']);
+  const filters = { paths: new Set(), prefixes: [] };
+  const stopped = new Map([['Roman', false], ['Notes.md', false], ['Vide', false]]);
+  assert.deepEqual([...pausedMarkerPaths(stopped, filters, notes)], ['Notes.md', 'Roman']);
+  const resumed = setPathTracking(stopped, 'Roman', true);
+  assert.deepEqual([...pausedMarkerPaths(resumed, filters, notes)], ['Notes.md']);
+  const pausedChild = setPathTracking(resumed, 'Roman/B.md', false);
+  assert.deepEqual([...pausedMarkerPaths(pausedChild, filters, notes)], ['Notes.md', 'Roman/B.md']);
+  filters.paths.add('Roman');
+  assert.deepEqual([...pausedMarkerPaths(resumed, filters, notes)], ['Notes.md', 'Roman']);
+});

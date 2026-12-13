@@ -8,10 +8,10 @@ Human Proof tient un journal d’écriture dans le coffre Obsidian. Tu choisis l
 
 1. Dans l’explorateur de fichiers d’Obsidian, fais un clic droit sur une note Markdown et choisis **Human Proof → Suivre cette note**. Pour un projet entier, choisis **Suivre ce dossier**. Un point apparaît sur le dossier et le suivi s’étend à ses sous-dossiers. Les réglages permettent d’exclure des chemins ou des noms commençant par un préfixe, par exemple `_`.
 2. Ouvre la note et écris. L’enregistrement commence à la première modification dans l’éditeur actif. Si tu reprends un brouillon déjà entamé, son contenu sert de point de départ. Le journal garde ensuite les insertions, suppressions, déplacements et annulations observés.
-3. Fais un clic droit sur la note et ouvre **Human Proof → Replay**. Tu peux avancer pas à pas. Les passages destinés à disparaître du texte final sont surlignés par défaut. Une longue pause est abrégée à l’écran et sa durée s’affiche.
+3. Fais un clic droit sur la note et ouvre **Human Proof → Replay**. Tu peux avancer pas à pas. Les passages destinés à disparaître du texte final sont surlignés par défaut. Lors d’une longue pause, un bouton rouge apparaît dans le texte à l’endroit de l’arrêt. Il indique la durée enregistrée. La lecture reprend après trois secondes.
 4. Ouvre **Human Proof → Analyse** pour lire la même séance autrement. Le graphique rapproche la longueur du brouillon et la cadence de frappe. Une chute du nombre de signes peut ainsi te ramener à la coupe d’une scène. L’analyse distingue aussi, quand le journal le permet, un passage déplacé à l’intérieur de la note d’un apport collé. Un titre d’ouvrage collé renseigne sur un geste d’édition. Son origine reste inconnue.
 
-Le journal suit le chemin de la note dans le dossier caché `.humanproof/` à la racine du coffre. Par exemple, `Articles/Enquête.md` a pour journal `.humanproof/Articles/Enquête.jsonl`. Il conserve les formulations effacées, parfois plus sensibles que le texte publié. **Arrêter le suivi** conserve l’historique pour la relecture. [Détails du format de capture](docs/FORMAT.md)
+Le journal suit le chemin de la note dans le dossier caché `.humanproof/` à la racine du coffre. Par exemple, `Articles/Enquête.md` a pour journal `.humanproof/Articles/Enquête.jsonl`. Il conserve les formulations effacées, parfois plus sensibles que le texte publié. Après **Arrêter le suivi**, le symbole **Ⅱ** indique qu’un enregistrement est conservé. Pour un dossier, le symbole apparaît sur le dossier. Son menu **Human Proof** permet de choisir une note à exporter ou de **Reprendre le suivi**. [Détails du format de capture](docs/FORMAT.md)
 
 ## Faire dater une étape
 
@@ -44,6 +44,14 @@ sequenceDiagram
 **Pourquoi faut-il deux blocs ?** Dans la blockchain Bitcoin, chaque bloc contient l’empreinte du précédent. Leur ordre est public, et l’empreinte d’un bloc est imprévisible avant sa production. Dans le schéma, Human Proof attend de vérifier le reçu du premier jalon dans le bloc A, puis inscrit l’empreinte de A dans le deuxième manifeste, avec celle du premier manifeste. Quand le reçu du deuxième jalon est vérifié dans un bloc B ultérieur, on dispose de deux bornes indépendantes de l’horloge de l’auteur. Le deuxième manifeste a pris sa forme définitive après la production de A et existait au plus tard lors de la production de B. D’autres blocs ont pu paraître entre les deux. [La chaîne de blocs Bitcoin](https://developer.bitcoin.org/devguide/block_chain.html)
 
 **Que pourrait vérifier un lecteur ?** Avec le journal, les manifestes et leurs reçus, il pourrait reconstruire la version où figurait la scène, vérifier sa présence au premier jalon, puis retrouver sa suppression au second. Une personne qui aurait retranscrit un manuscrit papier produirait elle aussi une suite de frappes bien réelle. La chronologie permet d’étayer le récit d’une rédaction. L’identité de la personne au clavier, l’origine des idées et l’heure exacte de chaque geste restent des questions distinctes. [Vérification des jalons](docs/CHECKPOINTS.md)
+
+## Partager un enregistrement et le vérifier
+
+Dans le menu de la note, choisis **Human Proof → Exporter l’enregistrement**. Human Proof enregistre un fichier `.humanproof` dans le dossier des pièces jointes du coffre et affiche son chemin. Transmets ce fichier au lecteur. Il contient aussi les phrases effacées et les chemins de notes inscrits dans les manifestes.
+
+Dans son propre coffre, le lecteur ouvre la palette de commandes, choisit **Human Proof : Vérifier un enregistrement** et sélectionne le fichier reçu. Human Proof reconstruit le journal, contrôle les manifestes et leurs reçus, puis ouvre l’analyse avec un bouton **Replay**. Le lecteur peut explorer le texte sans créer de note ni activer de suivi.
+
+En tête de l’analyse, chaque jalon indique jusqu’à quelle entrée il porte. La vérification des blocs Bitcoin nécessite Internet. Les entrées postérieures au dernier jalon vérifié restent visibles dans Replay et sont comptées séparément. Si un reçu était encore en attente au moment du partage, l’auteur peut refaire l’export après confirmation. Une empreinte incluse dans un fichier sans jalon permet de repérer une corruption accidentelle. Seul un horodatage vérifié apporte un repère extérieur au fichier.
 
 ## Installation et développement
 

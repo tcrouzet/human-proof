@@ -1,9 +1,12 @@
 import { setLocale, t } from './i18n';
-import { addIcon, getLanguage, Notice, Plugin, TFile, TFolder, type Menu, type TAbstractFile } from 'obsidian';
+import { addIcon, getLanguage, MarkdownView, Notice, Plugin, TFile, TFolder, type Menu, type TAbstractFile } from 'obsidian';
 import humanProofIcon from '../icon.svg';
+import { offerExport, RecordedNotePicker, ValidateRecordingDialog } from './export-dialog';
+import type { CheckedRecording } from './recording-export';
+import { NotePanel } from './note-panel';
 import { Recorder } from './capture';
 import { captureExtension } from './editor';
-import { containsControlCharacter, historyRoot, HistoryStore, validVaultFolder } from './history';
+import { containsControlCharacter, historyRoot, HistoryStore, listRecordedNotes, validVaultFolder } from './history';
 import { HumanProofSettings } from './settings';
 import { ReplayView, replayViewType } from './replay/view';
 import { AnalysisView, analysisViewType } from './analysis-view';
@@ -11,11 +14,13 @@ import { CheckpointStore } from './checkpoint-store';
 import { CheckpointSender, validTimestampInterval } from './checkpoint-sender';
 import { CheckpointVerifier } from './checkpoint-verifier';
 import { CheckpointView, checkpointViewType } from './checkpoint-view';
-import { excludedByFolder, excludesPath, setPathTracking, trackingMarkerPaths, tracksPath, type CaptureExclusions } from './tracking';
+import { excludedByFolder, excludesPath, pausedMarkerPaths, setPathTracking, trackingMarkerPaths, tracksPath, type CaptureExclusions } from './tracking';
 
+const importedPrefix = '/human-proof-import/';
 const hexColor = /^#[0-9a-f]{6}$/i;
 const explorerRow = '.nav-folder-title[data-path], .nav-file-title[data-path$=".md" i]';
 const markerClass = 'human-proof-tracked';
+const pausedClass = 'human-proof-paused';
 const markerColor = '--human-proof-follow-color';
 
 export default class HumanProofPlugin extends Plugin {
@@ -24,10 +29,12 @@ export default class HumanProofPlugin extends Plugin {
   exclusions: CaptureExclusions = { paths: new Set(), prefixes: [] };
   private trackingExplorers = new Map<HTMLElement, MutationObserver>();
   private markerPaths = new Set<string>();
+  private recordedNotes = new Set<string>();
+  private pausedPaths = new Set<string>();
+  private markersActive = true;
   private trackingFrame: number | undefined;
   trackingMarkerColor?: string;
   private settingsWrite: Promise<void> = Promise.resolve();
-  private viewOpening: Promise<void> = Promise.resolve();
   pauseThresholdSeconds = 5;
   doomedColor = '#ffea00';
   doomedEnabled = true;
@@ -35,6 +42,7 @@ export default class HumanProofPlugin extends Plugin {
   timestampIntervalMinutes = 15;
   private checkpointSender?: CheckpointSender;
   private failure = '';
+  private imported?: { path: string; recording: CheckedRecording };
 
   async onload(): Promise<void> {
     setLocale(getLanguage());
@@ -64,9 +72,12 @@ export default class HumanProofPlugin extends Plugin {
     }
     await this.saveSettings();
     this.addSettingTab(new HumanProofSettings(this));
+    const { workspace } = this.app;
+    const panel = new NotePanel(workspace, [analysisViewType, replayViewType, checkpointViewType], path =>
+      path && !path.startsWith(importedPrefix) ? this.app.vault.getFileByPath(path) : workspace.getActiveFile());
     this.registerView(replayViewType, leaf => new ReplayView(leaf, path => this.readHistory(path), () => this.pauseThresholdSeconds, () => this.doomedColor, () => this.doomedEnabled));
     this.registerView(analysisViewType, leaf => new AnalysisView(leaf, path => this.readHistory(path), () => this.pauseThresholdSeconds,
-      (path, sequence) => this.openView(replayViewType, path, sequence)));
+      (path, sequence) => panel.open(replayViewType, path, sequence), path => this.imported?.path === path ? this.imported.recording : undefined));
     const checkpoints = new CheckpointStore(this.app.vault.adapter, this.app.vault.configDir);
     const durable = <T>(work: () => Promise<T>) => {
       if (!this.recorder) return Promise.reject(new Error(t('checkpointStorageUnavailable')));
@@ -89,6 +100,14 @@ export default class HumanProofPlugin extends Plugin {
     sender.configure(this.timestampMode === 'automatic' ? this.timestampIntervalMinutes : undefined);
     this.registerView(checkpointViewType, leaf => new CheckpointView(leaf, checkpoints, file => sender.send(file),
       (note, id) => verifier.issue(note, id), () => this.timestampMode === 'manual'));
+    const exportNote = (file: TFile) => {
+      offerExport(this.app, async () => {
+        const bundle = await durable(() => checkpoints.exportRecording(file.path));
+        const destination = await this.app.fileManager.getAvailablePathForAttachment(file.basename + '.humanproof', file.path);
+        await this.app.vault.create(destination, JSON.stringify(bundle));
+        new Notice(t('exportSaved', { path: destination }));
+      });
+    };
     const humanProofMenu = (menu: Menu, file: TAbstractFile | null, explorer = false) => {
       if (!file) return;
       const note = file instanceof TFile && file.extension.toLowerCase() === 'md';
@@ -102,33 +121,60 @@ export default class HumanProofPlugin extends Plugin {
           const excluded = excludesPath(this.exclusions, file.path);
           const blockedByFolder = excludedByFolder(this.trackingRules, file.path);
           const followed = folder ? this.affectsTrackedPath(file.path) : tracksPath(this.trackingRules, file.path);
-          submenu.addItem(action => action.setTitle(t(excluded ? 'excludedByFilters' : blockedByFolder ? 'excludedByFolder' : followed ? 'stopTracking' : folder ? 'trackFolder' : 'trackNote'))
+          const paused = this.pausedPaths.has(file.path);
+          submenu.addItem(action => action.setTitle(t(excluded ? 'excludedByFilters' : blockedByFolder ? 'excludedByFolder' : followed ? 'stopTracking' : paused ? 'resumeTracking' : folder ? 'trackFolder' : 'trackNote'))
             .setDisabled(excluded || blockedByFolder)
-            .setIcon(followed ? 'circle-stop' : 'circle-dot').onClick(() => {
+            .setIcon(followed ? 'circle-stop' : paused ? 'play' : 'circle-dot').onClick(() => {
               if (!this.canTrackPath(file.path) || excludesPath(this.exclusions, file.path) || excludedByFolder(this.trackingRules, file.path)) return;
               void this.updateTracking(setPathTracking(this.trackingRules, file.path, !followed)).catch(error => new Notice(String(error)));
             }));
         }
-        if (!note) return;
+        if (!note) {
+          if (folder && this.pausedPaths.has(file.path)) submenu.addItem(action =>
+            action.setTitle(t('exportRecording')).setIcon('download').onClick(() => {
+              const notes = this.recordedFiles(file.path + '/');
+              if (notes.length === 1) exportNote(notes[0]);
+              else new RecordedNotePicker(this.app, notes, exportNote).open();
+            }));
+          return;
+        }
         submenu.addItem(action => action.setTitle(t('replay')).setIcon('play').onClick(() => {
-          void this.openView(replayViewType, file.path).catch(error => new Notice(String(error)));
+          void panel.open(replayViewType, file.path).catch(error => new Notice(String(error)));
         }));
         submenu.addItem(action => action.setTitle(t('analysis')).setIcon('chart-no-axes-combined').onClick(() => {
-          void this.openView(analysisViewType, file.path).catch(error => new Notice(String(error)));
+          void panel.open(analysisViewType, file.path).catch(error => new Notice(String(error)));
         }));
         submenu.addItem(action => action.setTitle(t('checkpoints')).setIcon('fingerprint').onClick(() => {
-          void this.openView(checkpointViewType, file.path).catch(error => new Notice(String(error)));
+          void panel.open(checkpointViewType, file.path).catch(error => new Notice(String(error)));
+        }));
+        submenu.addItem(action => action.setTitle(t('exportRecording')).setIcon('download').onClick(() => {
+          exportNote(file);
         }));
       });
     };
     this.registerEvent(this.app.workspace.on('file-menu', (menu, file, source) => humanProofMenu(menu, file, source === 'file-explorer-context-menu')));
     this.registerEvent(this.app.workspace.on('editor-menu', (menu, _editor, info) => humanProofMenu(menu, info.file)));
-    this.addCommand({ id: 'list-checkpoints', name: t('checkpoints'), callback: () => {
-      void this.openView(checkpointViewType, '').catch(error => new Notice(String(error)));
+    this.addCommand({ id: 'validate-recording', name: t('validateRecording'), callback: () => {
+      new ValidateRecordingDialog(this.app, async recording => {
+        const path = importedPrefix + crypto.randomUUID() + '/' + recording.note.split('/').pop();
+        this.imported = { path, recording };
+        await panel.open(analysisViewType, path);
+      }).open();
     } });
+    this.addCommand({ id: 'list-checkpoints', name: t('checkpoints'), callback: () => {
+      void panel.open(checkpointViewType, '').catch(error => new Notice(String(error)));
+    } });
+    workspace.onLayoutReady(() => {
+      panel.restore();
+      this.registerEvent(workspace.on('active-leaf-change', leaf => {
+        if (leaf?.view instanceof MarkdownView) panel.noteActivated(leaf.view.file);
+      }));
+      this.registerEvent(workspace.on('file-open', file => {
+        if (file && workspace.getActiveViewOfType(MarkdownView)?.file === file) panel.noteActivated(file);
+      }));
+    });
     this.markerPaths = trackingMarkerPaths(this.trackingRules, this.exclusions);
-    let active = true;
-    const syncExplorers = () => { if (active) this.syncTrackingExplorers(); };
+    const syncExplorers = () => { if (this.markersActive) this.syncTrackingExplorers(); };
     this.app.workspace.onLayoutReady(syncExplorers);
     this.registerEvent(this.app.workspace.on('layout-change', syncExplorers));
     this.registerEvent(this.app.workspace.on('window-open', syncExplorers));
@@ -138,14 +184,22 @@ export default class HumanProofPlugin extends Plugin {
       }
     }));
     this.register(() => {
-      active = false;
+      this.markersActive = false;
       if (this.trackingFrame !== undefined) window.cancelAnimationFrame(this.trackingFrame);
       for (const root of this.trackingExplorers.keys()) this.clearTrackingExplorer(root);
     });
 
     this.addCommand({ id: 'flush-history', name: t('flushHistory'), callback: () => { void this.recorder?.flush().catch(error => this.report(error)); } });
     try { await this.start(); } catch (error) { this.report(error); }
-    this.app.workspace.onLayoutReady(() => verifier.request());
+    this.app.workspace.onLayoutReady(() => {
+      verifier.request();
+      void this.recorder?.withDurableHistory(async () => {
+        const notes = await listRecordedNotes(this.app.vault.adapter);
+        if (!this.markersActive) return;
+        this.recordedNotes = notes;
+        this.scheduleTrackingMarkers();
+      }).catch(error => console.error('Human Proof', error));
+    });
     this.registerEditorExtension(captureExtension(() => this.recorder, path => this.isTracked(path)));
     this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
       if ((file instanceof TFolder || /\.md$/i.test(oldPath) || /\.md$/i.test(file.path))
@@ -159,6 +213,10 @@ export default class HumanProofPlugin extends Plugin {
         void this.recorder?.forget(file.path).catch(error => this.report(error));
       }
       this.moveTrackingRules(file.path);
+      if (this.pausedPaths.size) this.scheduleTrackingMarkers();
+    }));
+    this.registerEvent(this.app.vault.on('create', file => {
+      if (file instanceof TFile && this.recordedNotes.has(file.path.replace(/\.md$/i, '.md'))) this.scheduleTrackingMarkers();
     }));
     this.registerDomEvent(document, 'visibilitychange', () => {
       if (document.hidden) void this.recorder?.flush().catch(error => this.report(error));
@@ -166,27 +224,11 @@ export default class HumanProofPlugin extends Plugin {
     this.registerDomEvent(window, 'pagehide', () => { void this.recorder?.flush().catch(error => this.report(error)); });
   }
 
-  private openView(type: string, path: string, sequence?: number): Promise<void> {
-    const opening = this.viewOpening.then(async () => {
-      const { workspace } = this.app;
-      const leaves = [
-        ...workspace.getLeavesOfType(replayViewType),
-        ...workspace.getLeavesOfType(analysisViewType),
-        ...workspace.getLeavesOfType(checkpointViewType)
-      ];
-      const leaf = leaves.find(candidate => {
-        const root = candidate.getRoot();
-        return root !== workspace.leftSplit && root !== workspace.rightSplit;
-      }) ?? workspace.getLeaf('split', 'vertical');
-      await leaf.setViewState({ type, active: true, state: { path, sequence } });
-      for (const duplicate of leaves) if (duplicate !== leaf) duplicate.detach();
-      await workspace.revealLeaf(leaf);
-    });
-    this.viewOpening = opening.catch(() => {});
-    return opening;
-  }
-
   private async readHistory(path: string): Promise<string | null> {
+    if (path.startsWith(importedPrefix)) {
+      if (this.imported?.path !== path) throw new Error(t('reopenRecording'));
+      return this.imported.recording.journal;
+    }
     await this.recorder?.flush();
     return new HistoryStore(this.app.vault.adapter, this.app.vault.configDir).read(path);
   }
@@ -198,7 +240,27 @@ export default class HumanProofPlugin extends Plugin {
   }
 
   private async start(): Promise<void> {
-    const store = new HistoryStore(this.app.vault.adapter, this.app.vault.configDir);
+    const store = new HistoryStore(this.app.vault.adapter, this.app.vault.configDir, {
+      written: path => {
+        const note = path.replace(/\.md$/i, '.md');
+        if (this.recordedNotes.has(note)) return;
+        this.recordedNotes.add(note);
+        if (!this.isTracked(path)) this.scheduleTrackingMarkers();
+      },
+      moved: (from, to, folder) => {
+        if (!folder) {
+          this.recordedNotes.delete(from.replace(/\.md$/i, '.md'));
+          this.recordedNotes.add(to.replace(/\.md$/i, '.md'));
+        } else {
+          for (const note of [...this.recordedNotes]) {
+            if (!note.startsWith(from + '/')) continue;
+            this.recordedNotes.delete(note);
+            this.recordedNotes.add(to + note.slice(from.length));
+          }
+        }
+        this.scheduleTrackingMarkers();
+      }
+    });
     await store.open();
     this.recorder = new Recorder(store, () => {
       if (this.recorder?.error && !this.failure) this.report(new Error(this.recorder.error));
@@ -251,18 +313,20 @@ export default class HumanProofPlugin extends Plugin {
   }
 
   private markExplorerRow(row: Element): void {
-    row.classList.toggle(markerClass, row.matches(explorerRow) && this.markerPaths.has(row.getAttribute('data-path') ?? ''));
+    const path = row.matches(explorerRow) ? row.getAttribute('data-path') ?? '' : '';
+    row.classList.toggle(markerClass, this.markerPaths.has(path));
+    row.classList.toggle(pausedClass, this.pausedPaths.has(path));
   }
 
   private clearTrackingExplorer(root: HTMLElement): void {
     this.trackingExplorers.get(root)?.disconnect();
     this.trackingExplorers.delete(root);
     root.style.removeProperty(markerColor);
-    root.querySelectorAll(`.${markerClass}`).forEach(row => row.classList.remove(markerClass));
+    root.querySelectorAll(`.${markerClass}, .${pausedClass}`).forEach(row => row.classList.remove(markerClass, pausedClass));
   }
 
   private syncTrackingExplorers(refresh = false): void {
-    const roots = new Set(this.markerPaths.size
+    const roots = new Set(this.markerPaths.size || this.pausedPaths.size
       ? this.app.workspace.getLeavesOfType('file-explorer').map(leaf => leaf.view.containerEl)
       : []);
     for (const root of this.trackingExplorers.keys()) {
@@ -288,10 +352,24 @@ export default class HumanProofPlugin extends Plugin {
     }
   }
 
+  private recordedFiles(prefix = ''): TFile[] {
+    const notes: TFile[] = [];
+    for (const path of this.recordedNotes) {
+      if (!path.startsWith(prefix)) continue;
+      for (const extension of ['.md', '.MD', '.Md', '.mD']) {
+        const file = this.app.vault.getFileByPath(path.slice(0, -3) + extension);
+        if (file) { notes.push(file); break; }
+      }
+    }
+    return notes;
+  }
+
   private scheduleTrackingMarkers(): void {
+    if (!this.markersActive) return;
     this.trackingFrame ??= window.requestAnimationFrame(() => {
       this.trackingFrame = undefined;
       this.markerPaths = trackingMarkerPaths(this.trackingRules, this.exclusions);
+      this.pausedPaths = pausedMarkerPaths(this.trackingRules, this.exclusions, this.recordedFiles().map(note => note.path));
       this.syncTrackingExplorers(true);
     });
   }

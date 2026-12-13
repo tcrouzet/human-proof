@@ -1,3 +1,4 @@
+import { addPanelClose } from './panel-close';
 import { ItemView, type TFile, type ViewStateResult, type WorkspaceLeaf } from 'obsidian';
 import { bitcoinExplorer } from './bitcoin-proof';
 import type { CheckpointStore } from './checkpoint-store';
@@ -19,7 +20,7 @@ export class CheckpointView extends ItemView {
     private readonly manualMode: () => boolean) {
     super(leaf);
     this.contentEl.addClass('human-proof-checkpoints');
-    this.addAction('x', t('closeCheckpoints'), () => leaf.detach());
+    addPanelClose(this, t('closeCheckpoints'));
     this.registerDomEvent(this.contentEl.ownerDocument, 'selectionchange', () => this.refreshWhenReady());
   }
 

@@ -22,6 +22,8 @@ function receiptForDigest(bytes: Uint8Array, digest: string): DetachedTimestampF
   return proof;
 }
 
+export class BitcoinUnavailable extends Error {}
+
 type ReadText = (url: string) => Promise<string>;
 
 export interface PreviousBlockProof {
@@ -43,10 +45,11 @@ async function bitcoinHeader(height: number, readText: ReadText) {
   return { hash, bytes };
 }
 
-export async function checkBitcoinReceipt(receipt: ArrayBuffer, digest: string, readText: ReadText, expectedHash?: string): Promise<(BitcoinAnchor & { receipt: ArrayBuffer }) | null> {
+export async function checkBitcoinReceipt(receipt: ArrayBuffer, digest: string, readText: ReadText, expectedHash?: string, upgrade = true): Promise<(BitcoinAnchor & { receipt: ArrayBuffer }) | null> {
   let bytes: Uint8Array = new Uint8Array(receipt);
   let proof = receiptForDigest(bytes, digest);
   if (!proof.timestamp.hasBitcoinAttestation()) {
+    if (!upgrade) return null;
     const upgraded = await new OpenTimestampsBrowserClient().upgrade(bytes).catch(() => undefined);
     if (!upgraded) return null;
     bytes = upgraded;
@@ -77,7 +80,8 @@ export async function checkBitcoinReceipt(receipt: ArrayBuffer, digest: string, 
       }
     }
   }
-  throw new Error(t(unavailable ? 'checkpointBitcoinUnavailable' : 'checkpointBitcoinInvalid'));
+  if (unavailable) throw new BitcoinUnavailable(t('checkpointBitcoinUnavailable'));
+  throw new Error(t('checkpointBitcoinInvalid'));
 }
 
 export async function verifyPreviousBlock(proof: PreviousBlockProof, readText: ReadText, currentHeight?: number): Promise<void> {

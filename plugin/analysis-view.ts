@@ -1,6 +1,9 @@
+import { addPanelClose } from './panel-close';
 import { t, getLocale } from './i18n';
 import { ItemView, Notice, type ViewStateResult, type WorkspaceLeaf } from 'obsidian';
 import { interpretWriting, SHORT_FRAGMENT_LIMIT, type WritingAnalysis } from './analysis';
+import type { CheckedRecording } from './recording-export';
+import { bitcoinExplorer } from './bitcoin-proof';
 import { showTimeline } from './timeline-view';
 import source from './analysis-worker.ts?worker';
 
@@ -11,15 +14,17 @@ export class AnalysisView extends ItemView {
   private url?: string;
   private generation = 0;
   private path = '';
+  private report!: HTMLElement;
 
   constructor(leaf: WorkspaceLeaf, private readonly read: (path: string) => Promise<string | null>, private readonly pauseThreshold: () => number,
-    private readonly review: (path: string, sequence: number) => Promise<void>) {
+    private readonly review: (path: string, sequence: number) => Promise<void>,
+    private readonly imported: (path: string) => CheckedRecording | undefined) {
     super(leaf);
-    this.addAction('x', t('closeAnalysis'), () => this.leaf.detach());
+    addPanelClose(this, t('closeAnalysis'));
   }
 
   getViewType(): string { return analysisViewType; }
-  getDisplayText(): string { return this.path ? t('analysisTitle', { path: this.path }) : t('analysis'); }
+  getDisplayText(): string { return this.path ? t('analysisTitle', { path: this.imported(this.path)?.note ?? this.path }) : t('analysis'); }
   getIcon(): string { return 'human-proof'; }
   getState(): Record<string, unknown> { return { path: this.path }; }
 
@@ -31,9 +36,40 @@ export class AnalysisView extends ItemView {
     const generation = ++this.generation;
     this.stop();
     this.path = typeof state.path === 'string' ? state.path : '';
-    this.contentEl.setText(t('calculatingAnalysis'));
+    this.contentEl.empty();
+    const imported = this.imported(this.path);
+    if (imported) this.showValidation(imported);
+    this.report = this.contentEl.createDiv();
+    this.report.setText(t('calculatingAnalysis'));
     await this.loadAnalysis(generation);
     if (generation === this.generation) await super.setState(state, result);
+  }
+
+  private showValidation(recording: CheckedRecording): void {
+    const section = this.contentEl.createEl('section');
+    section.createEl('h3', { text: t('exportValidationTitle') });
+    const coverage = recording.verifiedEvents === recording.events ? 'exportFullyVerified'
+      : recording.verifiedEvents > 0 ? 'exportPartlyVerified' : 'exportNotAttested';
+    section.createEl('strong', { text: t(coverage) });
+    section.createEl('p', { text: t('exportIntegrity', { note: recording.note }) });
+    if (recording.proofs.length) {
+      const list = section.createEl('ol');
+      for (const proof of recording.proofs) {
+        const row = list.createEl('li');
+        row.appendText(t('exportPrefix', { note: proof.note, events: proof.events.toLocaleString(getLocale()) }) + ' — ');
+        if (proof.block) {
+          const { height, time, hash } = proof.block;
+          row.createEl('a', { text: t('checkpointBitcoinBlock', { height: height.toLocaleString(getLocale()) }),
+            href: bitcoinExplorer + '/block/' + hash, attr: { target: '_blank', rel: 'noopener noreferrer' } });
+          row.appendText(' — ' + t('checkpointAttestedDate', { date: new Date(time * 1000).toLocaleString(getLocale()) }));
+        } else row.appendText(t(proof.status === 'pending' ? 'exportNoBlock' : 'checkpointStateError'));
+      }
+    } else section.createEl('p', { text: t('exportNoCheckpoints') });
+    section.createEl('p', { text: t('exportCoverage', { verified: recording.verifiedEvents.toLocaleString(getLocale()),
+      total: recording.events.toLocaleString(getLocale()), remaining: (recording.events - recording.verifiedEvents).toLocaleString(getLocale()) }) });
+    section.createEl('button', { text: t('replay') }).onclick = () => {
+      void this.review(this.path, 0).catch(error => new Notice(String(error)));
+    };
   }
 
   private async loadAnalysis(generation: number): Promise<void> {
@@ -47,19 +83,19 @@ export class AnalysisView extends ItemView {
         if (generation !== this.generation) return;
         this.stop();
         try {
-          if ('error' in event.data) this.contentEl.setText(event.data.error);
+          if ('error' in event.data) this.report.setText(event.data.error);
           else this.showAnalysis(event.data.stats);
         } catch (error) {
-          this.contentEl.setText(error instanceof Error ? error.message : String(error));
+          this.report.setText(error instanceof Error ? error.message : String(error));
         }
       };
-      this.worker.onerror = event => { event.preventDefault(); if (generation !== this.generation) return; this.stop(); this.contentEl.setText(t('analysisFailed')); };
-      this.worker.onmessageerror = () => { if (generation !== this.generation) return; this.stop(); this.contentEl.setText(t('analysisUnreadable')); };
+      this.worker.onerror = event => { event.preventDefault(); if (generation !== this.generation) return; this.stop(); this.report.setText(t('analysisFailed')); };
+      this.worker.onmessageerror = () => { if (generation !== this.generation) return; this.stop(); this.report.setText(t('analysisUnreadable')); };
       this.worker.postMessage({ source: history, pauseThresholdMs: this.pauseThreshold() * 1000, locale: getLocale() });
     } catch (error) {
       if (generation !== this.generation) return;
       this.stop();
-      this.contentEl.setText(error instanceof Error ? error.message : String(error));
+      this.report.setText(error instanceof Error ? error.message : String(error));
     }
   }
 
@@ -82,20 +118,20 @@ export class AnalysisView extends ItemView {
     const replayButton = (parent: HTMLElement, sequence: number) => {
       parent.createEl('button', { text: t('reviewInReplay'), attr: { type: 'button' } }).addEventListener('click', () => review(sequence));
     };
-    this.contentEl.empty();
-    this.contentEl.createEl('p', { text: t('dateRange', { start: new Date(stats.firstTime).toLocaleString(getLocale()), end: new Date(stats.lastTime).toLocaleString(getLocale()) }) });
-    this.contentEl.createEl('p', { text: t('interpretationScope') });
-    if (stats.legacyTypingEdits) this.contentEl.createEl('p', { text: t('legacyTypingNote') });
-    showTimeline(this.contentEl, stats.timeline, duration, review);
-    this.contentEl.createEl('h3', { text: t('processReading') });
-    const findings = this.contentEl.createEl('ul');
+    this.report.empty();
+    this.report.createEl('p', { text: t('dateRange', { start: new Date(stats.firstTime).toLocaleString(getLocale()), end: new Date(stats.lastTime).toLocaleString(getLocale()) }) });
+    this.report.createEl('p', { text: t('interpretationScope') });
+    if (stats.legacyTypingEdits) this.report.createEl('p', { text: t('legacyTypingNote') });
+    showTimeline(this.report, stats.timeline, duration, review);
+    this.report.createEl('h3', { text: t('processReading') });
+    const findings = this.report.createEl('ul');
     for (const finding of interpretWriting(stats)) {
       const entry = findings.createEl('li');
       entry.createEl('strong', { text: finding.title });
       entry.createEl('p', { text: finding.text });
       if (finding.sequence !== undefined) replayButton(entry, finding.sequence);
     }
-    const details = this.contentEl.createEl('section');
+    const details = this.report.createEl('section');
     const notes: string[] = [];
     const group = (title: string, rows: [string, string, string?][]) => {
       details.createEl('h3', { text: title });
@@ -177,8 +213,8 @@ export class AnalysisView extends ItemView {
     details.createEl('p', { text: t('analysisTimingHelp', { threshold: number(stats.pauseThresholdMs / 1000) }) });
     details.createEl('p', { text: t('analysisLimits') });
     details.createEl('p', { text: t('distributionLimits') });
-    if (stats.incompleteTail) this.contentEl.createEl('p', { text: t('incompleteAnalysis') });
-    if (stats.clockRegressions) this.contentEl.createEl('p', { text: t('clockWarning') });
+    if (stats.incompleteTail) this.report.createEl('p', { text: t('incompleteAnalysis') });
+    if (stats.clockRegressions) this.report.createEl('p', { text: t('clockWarning') });
     details.createEl('h3', { text: t('footnotes') });
     const footnotes = details.createEl('ol');
     for (const note of notes) footnotes.createEl('li', { text: note });

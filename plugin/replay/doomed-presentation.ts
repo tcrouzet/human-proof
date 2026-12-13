@@ -59,7 +59,7 @@ export class DoomedPresentation {
     }
     if (this.activeSequence !== state.sequence) this.pending = true;
     this.run();
-    if (state.playing && this.last && this.last.sequence <= state.sequence) {
+    if (state.playing && state.pauseMs === null && this.last && this.last.sequence <= state.sequence) {
       return { enabled: true, ranges: this.last.result.status === 'ready' ? this.last.result.ranges : noRanges,
         message: this.last.result.status === 'unavailable' ? t('doomedStepUnavailable') : '',
         snapshot: { sequence: this.last.sequence, text: this.last.text } };

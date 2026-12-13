@@ -14,7 +14,7 @@ export function showTimeline(parent: HTMLElement, windows: TimelineWindow[], dur
   figure.createEl('h3', { text: t('timelineTitle') });
   const plot = (title: string, kind: string, min: number, max: number, path: string) => {
     figure.createEl('h4', { text: title });
-    const row = figure.createDiv({ cls: `human-proof-timeline-plot ${kind}` });
+    const row = figure.createDiv({ cls: ['human-proof-timeline-plot', kind] });
     const scale = row.createDiv({ cls: 'human-proof-timeline-scale', attr: { 'aria-hidden': 'true' } });
     scale.createSpan({ text: number.format(max) });
     scale.createSpan({ text: number.format(min) });
@@ -66,9 +66,9 @@ export function showTimeline(parent: HTMLElement, windows: TimelineWindow[], dur
     ] as const;
     const legend = figure.createDiv({ cls: 'human-proof-timeline-legend' });
     for (const [kind, label, value] of references) {
-      const cls = `human-proof-timeline-reference is-${kind}`;
+      const cls = ['human-proof-timeline-reference', `is-${kind}`];
       const level = y(value, rateMax);
-      speed.svg.createSvg('path', { cls, attr: { d: `M4 ${level}H996` } });
+      speed.svg.createSvg('path', { attr: { class: cls.join(' '), d: `M4 ${level}H996` } });
       legend.createSpan({ cls, text: t(label, { rate: number.format(value) }) });
     }
   }

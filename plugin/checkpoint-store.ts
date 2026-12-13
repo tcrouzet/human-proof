@@ -1,7 +1,8 @@
-import type { DataAdapter } from 'obsidian';
+import { arrayBufferToBase64, type DataAdapter } from 'obsidian';
 import type { BitcoinAnchor, PreviousBlockProof } from './bitcoin-proof';
 import { readCheckpoint, sha256, type CheckpointManifest } from './checkpoints';
 import { checkpointRoot, journalPath, validVaultFolder } from './history';
+import { makeRecordingExport } from './recording-export';
 import { getLocale, t } from './i18n';
 import source from './checkpoint-worker.ts?worker';
 import type { ManifestRequest, ManifestResult } from './checkpoint-worker';
@@ -133,6 +134,20 @@ export class CheckpointStore {
       worker?.terminate();
       URL.revokeObjectURL(url);
     }
+  }
+
+  async exportRecording(note: string) {
+    const journal = await this.history(note);
+    if (!journal) throw new Error(t('noHistory'));
+    const decode = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+    const checkpoints = [];
+    for (const file of await this.manifests(note)) {
+      if (!file.hasReceipt) continue;
+      const manifest = decode.decode(await this.adapter.readBinary(file.path));
+      const receipt = arrayBufferToBase64(await this.readReceipt(note, file.id));
+      checkpoints.push({ manifest, receipt });
+    }
+    return makeRecordingExport(note, decode.decode(journal), checkpoints);
   }
 
   async prepare(note: string) {

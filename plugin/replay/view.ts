@@ -1,8 +1,10 @@
+import { addPanelClose } from '../panel-close';
 import { t, getLocale } from '../i18n';
 import { ChangeSet, EditorState } from '@codemirror/state';
 import { EditorView, highlightActiveLine } from '@codemirror/view';
 import { ItemView, setIcon, setTooltip, type ViewStateResult, type WorkspaceLeaf } from 'obsidian';
 import { PLAYBACK_RATES, ReplayController } from './controller';
+import { PauseMarker, pauseMarkers, setPauseMarker } from './pause-marker';
 import { replayRecording } from './journal';
 import { DoomedPresentation } from './doomed-presentation';
 import { doomedHighlights, doomedRanges } from './doomed-editor';
@@ -37,7 +39,7 @@ export class ReplayView extends ItemView {
 
   constructor(leaf: WorkspaceLeaf, private readonly read: (path: string) => Promise<string | null>, private readonly pauseThreshold: () => number, private readonly doomedColor: () => string, private readonly doomedEnabled: () => boolean) {
     super(leaf);
-    this.addAction('x', t('closeReplay'), () => this.leaf.detach());
+    addPanelClose(this, t('closeReplay'));
   }
 
   getViewType(): string { return replayViewType; }
@@ -65,7 +67,7 @@ export class ReplayView extends ItemView {
     this.rate.value = '10';
     const editor = this.contentEl.createDiv({ cls: 'human-proof-replay-document' });
     this.document = new EditorView({ parent: editor, state: EditorState.create({ extensions: [
-      EditorState.readOnly.of(true), EditorView.editable.of(false), EditorView.lineWrapping, highlightActiveLine(), doomedHighlights
+      EditorState.readOnly.of(true), EditorView.editable.of(false), EditorView.lineWrapping, highlightActiveLine(), doomedHighlights, pauseMarkers
     ] }) });
     this.registerDomEvent(this.play, 'click', () => this.player?.togglePlayback());
     this.registerDomEvent(this.previous, 'click', () => this.player?.previous());
@@ -86,7 +88,7 @@ export class ReplayView extends ItemView {
     this.player = undefined;
     this.sequence = -1;
     this.path = typeof state.path === 'string' ? state.path : '';
-    this.document?.dispatch({ changes: { from: 0, to: this.document.state.doc.length, insert: '' }, selection: { anchor: 0 } });
+    this.document?.dispatch({ changes: { from: 0, to: this.document.state.doc.length, insert: '' }, selection: { anchor: 0 }, effects: setPauseMarker.of(null) });
     this.render();
     this.message.setText(t('loadingHistory'));
     try {
@@ -183,17 +185,24 @@ export class ReplayView extends ItemView {
     const imported = state && (state.sequence === 0 || this.player!.recording.steps[state.sequence - 1]?.kind === 'resume');
     this.message.setText(state?.error ?? (state ? [
       t('replayStatus', { sequence: state.sequence.toLocaleString(getLocale()), total: state.lastSequence.toLocaleString(getLocale()) }),
-      state.pauseMs == null ? '' : t('replayLongPause', { duration: new Intl.NumberFormat(getLocale(), { style: 'unit', unit: 'second', unitDisplay: 'long' }).format(Math.round(state.pauseMs / 1000)) }),
       imported ? t('replayImported') : '', this.incomplete ? t('replayIncomplete') : '', doomed.message
     ].filter(Boolean).join(' — ') : ''));
     if (!state || !this.document) return;
-    const effects = doomedRanges.of(doomed.ranges);
+    const paused = state.pauseMs !== null;
+    const pauseChanged = paused !== (this.document.state.field(pauseMarkers).size > 0);
+    if (state.sequence === this.sequence && !pauseChanged && this.displayedRanges === doomed.ranges) return;
+    const step = this.player!.recording.steps[state.sequence - 1];
+    const anchor = step?.changes[step.changes.length - 1]?.toAfter ?? this.player!.recording.steps[state.sequence]?.changes[0]?.fromBefore ?? 0;
+    const marker = state.pauseMs === null ? null : new PauseMarker(state.pauseMs, () => {
+      this.player?.pause();
+      this.play.focus();
+    });
+    const effects = [doomedRanges.of(doomed.ranges), setPauseMarker.of(marker)];
     if (state.sequence === this.sequence) {
-      if (this.displayedRanges !== doomed.ranges) this.document.dispatch({ effects });
+      this.document.dispatch({ effects, ...(paused && pauseChanged ? { selection: { anchor }, scrollIntoView: true } : {}) });
       this.displayedRanges = doomed.ranges;
       return;
     }
-    const step = this.player!.recording.steps[state.sequence - 1];
     const forward = this.sequence >= 0 && state.sequence > this.sequence && (state.playing || state.sequence === this.sequence + 1);
     let changes: ChangeSet;
     if (forward) {
@@ -203,7 +212,6 @@ export class ReplayView extends ItemView {
         changes = changes.compose(ChangeSet.of(edits.map(change => ({ from: change.fromBefore, to: change.toBefore, insert: change.insertedText })), changes.newLength));
       }
     } else changes = ChangeSet.of({ from: 0, to: this.document.state.doc.length, insert: state.text }, this.document.state.doc.length);
-    const anchor = step?.changes[step.changes.length - 1]?.toAfter ?? 0;
     this.document.dispatch({ changes, selection: { anchor }, scrollIntoView: true, effects });
     this.sequence = state.sequence;
     this.displayedRanges = doomed.ranges;

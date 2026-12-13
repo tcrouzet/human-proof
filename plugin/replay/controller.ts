@@ -156,6 +156,11 @@ export class ReplayController {
 		if (!Number.isFinite(rate) || !PLAYBACK_RATES.includes(rate)) throw new RangeError(t('unsupportedRate'));
 		if (this.disposed) return;
 		this.commitSeek();
+		if (this.pauseMs !== null && this.pauseMs > this.pauseThresholdMs) {
+			this.rate = rate;
+			this.changed();
+			return;
+		}
 		const wasPlaying = this.playing;
 		this.stopClock();
 		this.rate = rate;
@@ -189,7 +194,7 @@ export class ReplayController {
 			this.pauseMs = null;
 			this.move(this.sequence + 1);
 			if (this.playing) this.schedule();
-		}, this.pauseMs === null ? delay / this.rate : Math.min(1000, delay / this.rate));
+		}, this.pauseMs === null ? delay / this.rate : 3000);
 		if (this.pauseMs !== null) this.changed();
 	}
 

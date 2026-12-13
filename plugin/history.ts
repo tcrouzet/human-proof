@@ -30,10 +30,27 @@ export function journalPath(path: string, configDir: string): string {
   return `${historyRoot}/${path.replace(/\.md$/i, '')}.jsonl`;
 }
 
+// Read directory entries only; each journal mirrors one note path.
+export async function listRecordedNotes(io: Pick<import('obsidian').DataAdapter, 'list'>): Promise<Set<string>> {
+  const notes = new Set<string>();
+  const folders = [historyRoot];
+  for (const folder of folders) {
+    const entries = await io.list(folder);
+    for (const child of entries.folders) {
+      if (child !== historyRoot + '/' + historyRoot) folders.push(child);
+    }
+    for (const path of entries.files) {
+      if (path.endsWith('.jsonl')) notes.add(path.slice(historyRoot.length + 1, -6) + '.md');
+    }
+  }
+  return notes;
+}
+
 export class HistoryStore {
   readonly root = historyRoot;
 
-  constructor(private readonly io: HistoryIO, private readonly configDir: string) {}
+  constructor(private readonly io: HistoryIO, private readonly configDir: string,
+    private readonly markers?: { written(path: string): void; moved(from: string, to: string, folder: boolean): void }) {}
 
   private async mkdir(path: string): Promise<void> {
     let directory = '';
@@ -72,6 +89,7 @@ export class HistoryStore {
       }
       throw error;
     }
+    if (existing.some(([source]) => source === paths[0][0])) this.markers?.moved(from, to, folder);
   }
 
   async read(path: string): Promise<string | null> {
@@ -83,5 +101,6 @@ export class HistoryStore {
     const file = journalPath(path, this.configDir);
     await this.mkdir(file.slice(0, file.lastIndexOf('/')));
     await this.io.append(file, text);
+    this.markers?.written(path);
   }
 }

@@ -15,6 +15,23 @@
   pointer-events: none;
 }
 
+.nav-files-container :is(.nav-file-title, .nav-folder-title).human-proof-paused::after {
+  content: 'Ⅱ';
+  flex: none;
+  align-self: center;
+  margin-inline-start: var(--size-4-1);
+  color: var(--human-proof-follow-color, var(--text-accent));
+  font-weight: var(--font-bold);
+  pointer-events: none;
+}
+
+button.human-proof-panel-close {
+  align-self: flex-end;
+  flex: none;
+  margin: var(--size-4-1) var(--size-4-2);
+  color: var(--text-normal);
+}
+
 .human-proof-replay {
   display: flex;
   flex-direction: column;
@@ -63,6 +80,25 @@
 .human-proof-replay-document .cm-scroller {
   overflow: auto;
   font-family: var(--font-monospace);
+}
+
+.human-proof-replay-document button.human-proof-replay-pause {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25em;
+  margin-inline: 0.25em;
+  padding-inline: 0.4em;
+  height: 1.4em;
+  vertical-align: baseline;
+  color: var(--text-error);
+  font-size: 0.9em;
+  white-space: nowrap;
+}
+
+.human-proof-replay-pause svg {
+  display: block;
+  width: 1em;
+  height: 1em;
 }
 
 .human-proof-replay-document .human-proof-doomed {
