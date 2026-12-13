@@ -2,9 +2,11 @@ import { addPanelClose } from '../panel-close';
 import { t, getLocale } from '../i18n';
 import { ChangeSet, EditorState } from '@codemirror/state';
 import { EditorView, highlightActiveLine } from '@codemirror/view';
-import { ItemView, setIcon, setTooltip, type ViewStateResult, type WorkspaceLeaf } from 'obsidian';
+import { ItemView, Notice, setIcon, setTooltip, type ViewStateResult, type WorkspaceLeaf } from 'obsidian';
 import { PLAYBACK_RATES, ReplayController } from './controller';
 import { PauseMarker, pauseMarkers, setPauseMarker } from './pause-marker';
+import { toolHighlights, toolMarks } from './tool-editor';
+import { ToolHistory } from './tool-history';
 import { replayRecording } from './journal';
 import { DoomedPresentation } from './doomed-presentation';
 import { doomedHighlights, doomedRanges } from './doomed-editor';
@@ -25,6 +27,7 @@ export class ReplayView extends ItemView {
   private unsubscribe?: () => void;
   private generation = 0;
   private sequence = -1;
+  private tools?: ToolHistory;
   private incomplete = false;
   private message!: HTMLElement;
   private play!: HTMLButtonElement;
@@ -33,11 +36,13 @@ export class ReplayView extends ItemView {
   private timeline!: HTMLInputElement;
   private rate!: HTMLSelectElement;
   private readonly comparisons = new DoomedWorker();
-  private readonly doomed = new DoomedPresentation((text, finalText) => this.comparisons.compare(text, finalText), () => this.requestRender());
+  private readonly doomed = new DoomedPresentation((sequence, steps) => this.comparisons.compare(sequence, steps), () => this.requestRender());
   private displayedRanges?: readonly DoomedRange[];
   private frame?: ViewTimer;
 
-  constructor(leaf: WorkspaceLeaf, private readonly read: (path: string) => Promise<string | null>, private readonly pauseThreshold: () => number, private readonly doomedColor: () => string, private readonly doomedEnabled: () => boolean) {
+  constructor(leaf: WorkspaceLeaf, private readonly read: (path: string) => Promise<string | null>, private readonly pauseThreshold: () => number,
+    private readonly doomedColor: () => string,
+    private readonly openAnalysis: (path: string) => Promise<void>) {
     super(leaf);
     addPanelClose(this, t('closeReplay'));
   }
@@ -53,6 +58,11 @@ export class ReplayView extends ItemView {
     this.updateDoomedColor();
     this.message = this.contentEl.createDiv({ attr: { role: 'status' } });
     const controls = this.contentEl.createDiv({ cls: 'human-proof-replay-controls' });
+    const analysis = controls.createEl('button', { text: t('backToAnalysis'), attr: { type: 'button' } });
+    this.registerDomEvent(analysis, 'click', () => {
+      this.player?.pause();
+      void this.openAnalysis(this.path).catch(error => new Notice(String(error)));
+    });
     const iconButton = (icon: string, label: string) => {
       const button = controls.createEl('button', { cls: 'clickable-icon', attr: { type: 'button' } });
       this.setControlIcon(button, icon, label);
@@ -63,11 +73,11 @@ export class ReplayView extends ItemView {
     this.next = iconButton('skip-forward', t('next'));
     this.timeline = controls.createEl('input', { type: 'range', attr: { min: '0', max: '0', step: '1', 'aria-label': t('replayPosition') } });
     this.rate = controls.createEl('select', { attr: { 'aria-label': t('replaySpeed') } });
-    for (const rate of PLAYBACK_RATES) this.rate.createEl('option', { value: String(rate), text: rate + '×' });
+    for (const rate of PLAYBACK_RATES) this.rate.createEl('option', { attr: { value: String(rate) }, text: rate + '×' });
     this.rate.value = '10';
     const editor = this.contentEl.createDiv({ cls: 'human-proof-replay-document' });
     this.document = new EditorView({ parent: editor, state: EditorState.create({ extensions: [
-      EditorState.readOnly.of(true), EditorView.editable.of(false), EditorView.lineWrapping, highlightActiveLine(), doomedHighlights, pauseMarkers
+      EditorState.readOnly.of(true), EditorView.editable.of(false), EditorView.lineWrapping, highlightActiveLine(), doomedHighlights, toolHighlights, pauseMarkers
     ] }) });
     this.registerDomEvent(this.play, 'click', () => this.player?.togglePlayback());
     this.registerDomEvent(this.previous, 'click', () => this.player?.previous());
@@ -86,16 +96,17 @@ export class ReplayView extends ItemView {
     this.doomed.dispose();
     this.comparisons.dispose();
     this.player = undefined;
+    this.tools = undefined;
     this.sequence = -1;
     this.path = typeof state.path === 'string' ? state.path : '';
-    this.document?.dispatch({ changes: { from: 0, to: this.document.state.doc.length, insert: '' }, selection: { anchor: 0 }, effects: setPauseMarker.of(null) });
+    this.document?.dispatch({ changes: { from: 0, to: this.document.state.doc.length, insert: '' }, selection: { anchor: 0 }, effects: [setPauseMarker.of(null), toolMarks()] });
     this.render();
     this.message.setText(t('loadingHistory'));
     try {
       const source = this.path ? await this.read(this.path) : null;
       if (generation !== this.generation) return;
       if (source === null) throw new Error(t('noHistory'));
-      const { recording, delays, incompleteTail } = replayRecording(source);
+      const { recording, delays, toolSteps, incompleteTail } = replayRecording(source);
       this.incomplete = incompleteTail;
       this.player = new ReplayController(recording, {
         set: (callback, delay): ViewTimer => {
@@ -107,10 +118,13 @@ export class ReplayView extends ItemView {
           timer.window.clearTimeout(timer.id);
         }
       }, delays, this.pauseThreshold() * 1000);
+      this.rate.value = String(this.player.state.rate);
+      this.tools = new ToolHistory(this.player.recording.steps, toolSteps);
       if (state.sequence !== undefined) {
         if (typeof state.sequence !== 'number' || !Number.isSafeInteger(state.sequence)
           || state.sequence < 0 || state.sequence > recording.steps.length) throw new Error(t('invalidSequence'));
         this.player.select(state.sequence);
+        this.player.play();
       }
       this.unsubscribe = this.player.subscribe(() => this.requestRender());
       this.render();
@@ -126,12 +140,6 @@ export class ReplayView extends ItemView {
 
   updateDoomedColor(): void {
     this.contentEl.style.setProperty('--human-proof-doomed-color', this.doomedColor());
-  }
-
-  updateDoomedEnabled(): void {
-    this.doomed.setEnabled(this.doomedEnabled());
-    if (!this.doomedEnabled()) this.comparisons.dispose();
-    this.requestRender();
   }
 
   private setControlIcon(button: HTMLButtonElement, icon: string, label: string): void {
@@ -167,7 +175,6 @@ export class ReplayView extends ItemView {
   private render(): void {
     const transport = this.player?.state;
     this.doomed.bind(transport?.error === null ? this.player : undefined);
-    this.doomed.setEnabled(this.doomedEnabled());
     const doomed = this.doomed.display;
     const state = transport && doomed.snapshot ? { ...transport, ...doomed.snapshot } : transport;
     const valid = state !== undefined && !state.error;
@@ -180,14 +187,15 @@ export class ReplayView extends ItemView {
     else this.setControlIcon(this.play, 'play', t('play'));
     this.timeline.disabled = this.rate.disabled = !valid;
     this.timeline.max = String(state?.lastSequence ?? 0);
-    this.timeline.value = String(state?.pendingSequence ?? state?.sequence ?? 0);
-    this.rate.value = String(state?.rate ?? 10);
+    this.timeline.value = String(transport?.pendingSequence ?? transport?.sequence ?? 0);
     const imported = state && (state.sequence === 0 || this.player!.recording.steps[state.sequence - 1]?.kind === 'resume');
     this.message.setText(state?.error ?? (state ? [
       t('replayStatus', { sequence: state.sequence.toLocaleString(getLocale()), total: state.lastSequence.toLocaleString(getLocale()) }),
       imported ? t('replayImported') : '', this.incomplete ? t('replayIncomplete') : '', doomed.message
     ].filter(Boolean).join(' — ') : ''));
     if (!state || !this.document) return;
+    this.document.dom.toggleClass('human-proof-replay-waiting', !!doomed.waiting);
+    if (doomed.waiting) return;
     const paused = state.pauseMs !== null;
     const pauseChanged = paused !== (this.document.state.field(pauseMarkers).size > 0);
     if (state.sequence === this.sequence && !pauseChanged && this.displayedRanges === doomed.ranges) return;
@@ -212,7 +220,7 @@ export class ReplayView extends ItemView {
         changes = changes.compose(ChangeSet.of(edits.map(change => ({ from: change.fromBefore, to: change.toBefore, insert: change.insertedText })), changes.newLength));
       }
     } else changes = ChangeSet.of({ from: 0, to: this.document.state.doc.length, insert: state.text }, this.document.state.doc.length);
-    this.document.dispatch({ changes, selection: { anchor }, scrollIntoView: true, effects });
+    this.document.dispatch({ changes, selection: { anchor }, scrollIntoView: true, effects: [...effects, toolMarks(this.tools, step)] });
     this.sequence = state.sequence;
     this.displayedRanges = doomed.ranges;
   }

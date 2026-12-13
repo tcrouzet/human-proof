@@ -1,11 +1,13 @@
-import { compareDoomed, type DoomedComparison } from './doomed';
+import { DoomedHistory } from './doomed-history';
+import type { DoomedComparison } from './doomed';
+import type { RecordingStep } from './recording/types';
 
 const scope = self as unknown as {
-  onmessage: (event: MessageEvent<{ text: string; finalText?: string }>) => void;
+  onmessage: (event: MessageEvent<{ sequence: number; steps?: RecordingStep[] }>) => void;
   postMessage: (result: DoomedComparison) => void;
 };
-let finalText = '';
+let history: DoomedHistory;
 scope.onmessage = ({ data }) => {
-  if (data.finalText !== undefined) finalText = data.finalText;
-  scope.postMessage(compareDoomed(data.text, finalText));
+  if (data.steps) history = new DoomedHistory(data.steps);
+  scope.postMessage({ status: 'ready', ranges: history.at(data.sequence) });
 };

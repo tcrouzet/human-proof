@@ -5,7 +5,10 @@ import type { RecordingFile } from './recording/types';
 import { validateRecordingShape } from './recording/validation';
 export const PLAYBACK_RATES: readonly number[] = [0.25, 0.5, 1, 2, 4, 8, 10, 16, 32];
 
+const longPauseAtNormalSpeedMs = 10_000;
+
 export interface Scheduler {
+  now?(): number;
   set(callback: () => void, delay: number): unknown;
   clear(handle: unknown): void;
 }
@@ -33,6 +36,7 @@ export class ReplayController {
 	private disposed = false;
 	private tick: unknown;
 	private tickGeneration = 0;
+	private deadline = 0;
 	private seek: unknown;
 	private seekGeneration = 0;
 	private pending: number | null = null;
@@ -109,21 +113,24 @@ export class ReplayController {
 	requestSeek(sequence: number): void {
 		this.check(sequence);
 		if (this.disposed || this.error) return;
-		this.stopClock();
-		this.cancelSeek();
 		this.pending = sequence;
-		const generation = this.seekGeneration;
-		this.seek = this.clock.set(() => {
-			if (this.disposed || generation !== this.seekGeneration) return;
-			this.commitSeek();
-		}, 16);
+		if (this.seek === undefined) {
+			this.clearTick();
+			const generation = this.seekGeneration;
+			this.seek = this.clock.set(() => {
+				if (this.disposed || generation !== this.seekGeneration) return;
+				this.commitSeek();
+			}, 16);
+		}
 		this.changed();
 	}
 
 	commitSeek(): void {
 		const sequence = this.pending;
 		this.cancelSeek();
-		if (sequence !== null && !this.disposed) this.move(sequence);
+		if (sequence === null || this.disposed) return;
+		this.move(sequence);
+		if (this.playing) this.schedule();
 	}
 
 	private cancelSeek(): void {
@@ -141,13 +148,14 @@ export class ReplayController {
 		this.changed();
 	}
 
-	/** The transport action rewinds at the endpoint, ready for another play. */
 	togglePlayback(): void {
 		this.commitSeek();
 		if (this.disposed || this.error || this.recording.steps.length === 0) return;
 		if (this.playing) this.pause();
-		else if (this.sequence === this.recording.steps.length) this.select(0);
-		else this.play();
+		else {
+			if (this.sequence === this.recording.steps.length) this.select(0);
+			this.play();
+		}
 	}
 
 	pause(): void { this.commitSeek(); this.stopClock(); this.changed(); }
@@ -156,16 +164,15 @@ export class ReplayController {
 		if (!Number.isFinite(rate) || !PLAYBACK_RATES.includes(rate)) throw new RangeError(t('unsupportedRate'));
 		if (this.disposed) return;
 		this.commitSeek();
-		if (this.pauseMs !== null && this.pauseMs > this.pauseThresholdMs) {
-			this.rate = rate;
-			this.changed();
-			return;
-		}
 		const wasPlaying = this.playing;
+		const now = this.now();
+		const stillSameInterval = (this.pauseMs !== null) === (this.delays[this.sequence] > this.pauseThresholdMs);
+		const remaining = this.tick !== undefined && stillSameInterval
+			? Math.max(0, (this.deadline - now) * this.rate) : undefined;
 		this.stopClock();
 		this.rate = rate;
 		this.playing = wasPlaying;
-		if (wasPlaying) this.schedule();
+		if (wasPlaying) this.schedule(now, remaining);
 		this.changed();
 	}
 
@@ -176,25 +183,42 @@ export class ReplayController {
 	}
 
 	private stopClock(): void {
+		this.playing = false;
+		this.clearTick();
+	}
+
+	private clearTick(): void {
 		if (this.tick !== undefined) this.clock.clear(this.tick);
 		this.tick = undefined;
-		this.playing = false;
 		this.pauseMs = null;
 		this.tickGeneration++;
 	}
 
-	private schedule(): void {
+	private now(): number { return this.clock.now?.() ?? performance.now(); }
+
+	private schedule(start = this.now(), remaining?: number): void {
 		if (this.tick !== undefined || !this.playing || this.disposed) return;
 		const generation = this.tickGeneration;
 		const delay = this.delays[this.sequence];
 		this.pauseMs = delay > this.pauseThresholdMs ? delay : null;
+		const duration = remaining ?? (this.pauseMs === null ? delay : longPauseAtNormalSpeedMs);
+		const intervalStart = this.pauseMs === null ? start : this.now();
+		this.deadline = intervalStart + duration / this.rate;
 		this.tick = this.clock.set(() => {
 			if (this.disposed || !this.playing || generation !== this.tickGeneration) return;
 			this.tick = undefined;
 			this.pauseMs = null;
-			this.move(this.sequence + 1);
-			if (this.playing) this.schedule();
-		}, this.pauseMs === null ? delay / this.rate : 3000);
+			const now = this.now();
+			// Several recorded keys can fall within one browser timer at high speed.
+			for (let batch = 1; ; batch++) {
+				this.move(this.sequence + 1);
+				if (!this.playing || generation !== this.tickGeneration) return;
+				const next = this.delays[this.sequence];
+				if (next > this.pauseThresholdMs || this.deadline + next / this.rate > now || batch >= 128) break;
+				this.deadline += next / this.rate;
+			}
+			this.schedule(this.deadline);
+		}, Math.max(0, Math.ceil(this.deadline - this.now())));
 		if (this.pauseMs !== null) this.changed();
 	}
 

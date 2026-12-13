@@ -1,7 +1,7 @@
 import { setLocale, t } from './i18n';
 import { addIcon, getLanguage, MarkdownView, Notice, Plugin, TFile, TFolder, type Menu, type TAbstractFile } from 'obsidian';
 import humanProofIcon from '../icon.svg';
-import { offerExport, RecordedNotePicker, ValidateRecordingDialog } from './export-dialog';
+import { saveRecordingFile, RecordedNotePicker, RecordingFilePicker } from './export-dialog';
 import type { CheckedRecording } from './recording-export';
 import { NotePanel } from './note-panel';
 import { Recorder } from './capture';
@@ -37,12 +37,11 @@ export default class HumanProofPlugin extends Plugin {
   private settingsWrite: Promise<void> = Promise.resolve();
   pauseThresholdSeconds = 5;
   doomedColor = '#ffea00';
-  doomedEnabled = true;
   timestampMode: 'manual' | 'automatic' = 'manual';
   timestampIntervalMinutes = 15;
   private checkpointSender?: CheckpointSender;
   private failure = '';
-  private imported?: { path: string; recording: CheckedRecording };
+  private imported?: { path: string; file: File; recording?: CheckedRecording };
 
   async onload(): Promise<void> {
     setLocale(getLanguage());
@@ -50,7 +49,6 @@ export default class HumanProofPlugin extends Plugin {
     const saved: unknown = await this.loadData();
     if (saved && typeof saved === 'object') {
       const data = saved as Record<string, unknown>;
-      if (typeof data.doomedEnabled === 'boolean') this.doomedEnabled = data.doomedEnabled;
       if (data.timestampMode === 'automatic') this.timestampMode = 'automatic';
       if (validTimestampInterval(data.timestampIntervalMinutes)) this.timestampIntervalMinutes = data.timestampIntervalMinutes;
       if (typeof data.doomedColor === 'string' && hexColor.test(data.doomedColor)) this.doomedColor = data.doomedColor;
@@ -75,14 +73,19 @@ export default class HumanProofPlugin extends Plugin {
     const { workspace } = this.app;
     const panel = new NotePanel(workspace, [analysisViewType, replayViewType, checkpointViewType], path =>
       path && !path.startsWith(importedPrefix) ? this.app.vault.getFileByPath(path) : workspace.getActiveFile());
-    this.registerView(replayViewType, leaf => new ReplayView(leaf, path => this.readHistory(path), () => this.pauseThresholdSeconds, () => this.doomedColor, () => this.doomedEnabled));
-    this.registerView(analysisViewType, leaf => new AnalysisView(leaf, path => this.readHistory(path), () => this.pauseThresholdSeconds,
-      (path, sequence) => panel.open(replayViewType, path, sequence), path => this.imported?.path === path ? this.imported.recording : undefined));
+    this.registerView(replayViewType, leaf => new ReplayView(leaf, path => this.readHistory(path), () => this.pauseThresholdSeconds,
+      () => this.doomedColor, path => panel.open(analysisViewType, path)));
     const checkpoints = new CheckpointStore(this.app.vault.adapter, this.app.vault.configDir);
     const durable = <T>(work: () => Promise<T>) => {
       if (!this.recorder) return Promise.reject(new Error(t('checkpointStorageUnavailable')));
       return this.recorder.withDurableHistory(work);
     };
+    this.registerView(analysisViewType, leaf => new AnalysisView(leaf, path => this.readHistory(path), () => this.pauseThresholdSeconds,
+      (path, sequence) => panel.open(replayViewType, path, sequence), path => this.imported?.path === path ? this.imported : undefined,
+      path => {
+        if (path.startsWith(importedPrefix)) return Promise.reject(new Error(t('reopenRecording')));
+        return durable(() => checkpoints.exportRecording(path));
+      }));
     const verifier = new CheckpointVerifier(checkpoints, this.app.vault, durable, paths => this.refreshCheckpoints(paths),
       async (file, submittedBytes) => {
         if (this.timestampMode === 'automatic' && this.isTracked(file.path) && await checkpoints.hasLaterEntries(file.path, submittedBytes)) {
@@ -101,26 +104,26 @@ export default class HumanProofPlugin extends Plugin {
     this.registerView(checkpointViewType, leaf => new CheckpointView(leaf, checkpoints, file => sender.send(file),
       (note, id) => verifier.issue(note, id), () => this.timestampMode === 'manual'));
     const exportNote = (file: TFile) => {
-      offerExport(this.app, file.basename + '.humanproof', async () => {
-        const bundle = await durable(() => checkpoints.exportRecording(file.path));
-        return JSON.stringify(bundle);
-      });
+      const filename = file.basename + '.humanproof';
+      void durable(() => checkpoints.exportRecording(file.path))
+        .then(bundle => saveRecordingFile(this.app, new File([JSON.stringify(bundle)], filename, { type: 'application/octet-stream' })))
+        .catch(error => new Notice(String(error)));
     };
-    const verifyProof = () => {
-      new ValidateRecordingDialog(this.app, async recording => {
-        const path = importedPrefix + crypto.randomUUID() + '/' + recording.note.split('/').pop();
-        this.imported = { path, recording };
-        await panel.open(analysisViewType, path);
-      }).open();
-    };
+    const proofPicker = new RecordingFilePicker(async file => {
+      const path = importedPrefix + crypto.randomUUID() + '/' + file.name;
+      this.imported = { path, file };
+      await panel.open(analysisViewType, path);
+    });
+    this.register(() => proofPicker.close());
+    const verifyProof = (event: MouseEvent | KeyboardEvent) => proofPicker.open(event.doc);
     const humanProofMenu = (menu: Menu, file: TAbstractFile | null, explorer = false) => {
       const note = file instanceof TFile && file.extension.toLowerCase() === 'md';
       const folder = file instanceof TFolder && !file.isRoot();
       const canChangeTracking = explorer && (note || folder) && this.canTrackPath(file.path);
-      menu.addItem(item => {
+      // The file picker needs the original user gesture, including in the submenu.
+      menu.setUseNativeMenu(false).addItem(item => {
         item.setTitle('Human Proof').setIcon('human-proof');
-        const submenu = (item as typeof item & { setSubmenu(): Menu }).setSubmenu();
-        submenu.addItem(action => action.setTitle(t('validateRecording')).setIcon('shield-check').onClick(verifyProof));
+        const submenu = (item as typeof item & { setSubmenu(): Menu }).setSubmenu().setUseNativeMenu(false);
         if (canChangeTracking) {
           const excluded = excludesPath(this.exclusions, file.path);
           const blockedByFolder = excludedByFolder(this.trackingRules, file.path);
@@ -133,33 +136,34 @@ export default class HumanProofPlugin extends Plugin {
               void this.updateTracking(setPathTracking(this.trackingRules, file.path, !followed)).catch(error => new Notice(String(error)));
             }));
         }
-        if (!note) {
-          if (folder && this.pausedPaths.has(file.path)) submenu.addItem(action =>
+        if (note) {
+          submenu.addItem(action => action.setTitle(t('replay')).setIcon('play').onClick(() => {
+            void panel.open(replayViewType, file.path, 0).catch(error => new Notice(String(error)));
+          }));
+          submenu.addItem(action => action.setTitle(t('analysis')).setIcon('chart-no-axes-combined').onClick(() => {
+            void panel.open(analysisViewType, file.path).catch(error => new Notice(String(error)));
+          }));
+          submenu.addItem(action => action.setTitle(t('checkpoints')).setIcon('fingerprint').onClick(() => {
+            void panel.open(checkpointViewType, file.path).catch(error => new Notice(String(error)));
+          }));
+          submenu.addItem(action => action.setTitle(t('exportRecording')).setIcon('download').onClick(() => {
+            exportNote(file);
+          }));
+        } else if (folder && this.pausedPaths.has(file.path)) {
+          submenu.addItem(action =>
             action.setTitle(t('exportRecording')).setIcon('download').onClick(() => {
               const notes = this.recordedFiles(file.path + '/');
               if (notes.length === 1) exportNote(notes[0]);
               else new RecordedNotePicker(this.app, notes, exportNote).open();
             }));
-          return;
         }
-        submenu.addItem(action => action.setTitle(t('replay')).setIcon('play').onClick(() => {
-          void panel.open(replayViewType, file.path).catch(error => new Notice(String(error)));
-        }));
-        submenu.addItem(action => action.setTitle(t('analysis')).setIcon('chart-no-axes-combined').onClick(() => {
-          void panel.open(analysisViewType, file.path).catch(error => new Notice(String(error)));
-        }));
-        submenu.addItem(action => action.setTitle(t('checkpoints')).setIcon('fingerprint').onClick(() => {
-          void panel.open(checkpointViewType, file.path).catch(error => new Notice(String(error)));
-        }));
-        submenu.addItem(action => action.setTitle(t('exportRecording')).setIcon('download').onClick(() => {
-          exportNote(file);
-        }));
+        submenu.addItem(action => action.setTitle(t('validateRecording')).setIcon('shield-check').onClick(verifyProof));
       });
     };
     this.registerEvent(this.app.workspace.on('file-menu', (menu, file, source) => humanProofMenu(menu, file, source === 'file-explorer-context-menu')));
     this.registerEvent(this.app.workspace.on('files-menu', menu => humanProofMenu(menu, null)));
     this.registerEvent(this.app.workspace.on('editor-menu', (menu, _editor, info) => humanProofMenu(menu, info.file)));
-    this.addCommand({ id: 'validate-recording', name: t('validateRecording'), callback: verifyProof });
+    this.addCommand({ id: 'validate-recording', name: t('validateRecording'), callback: () => proofPicker.open(activeDocument) });
     this.addRibbonIcon('shield-check', t('validateRecording'), verifyProof);
     this.addCommand({ id: 'list-checkpoints', name: t('checkpoints'), callback: () => {
       void panel.open(checkpointViewType, '').catch(error => new Notice(String(error)));
@@ -226,7 +230,7 @@ export default class HumanProofPlugin extends Plugin {
 
   private async readHistory(path: string): Promise<string | null> {
     if (path.startsWith(importedPrefix)) {
-      if (this.imported?.path !== path) throw new Error(t('reopenRecording'));
+      if (this.imported?.path !== path || !this.imported.recording) throw new Error(t('reopenRecording'));
       return this.imported.recording.journal;
     }
     await this.recorder?.flush();
@@ -408,7 +412,7 @@ export default class HumanProofPlugin extends Plugin {
   private saveSettings(): Promise<void> {
     const data = { trackingRules: [...this.trackingRules], excludedPaths: [...this.exclusions.paths], excludedPrefixes: this.exclusions.prefixes,
       trackingMarkerColor: this.trackingMarkerColor,
-      pauseThresholdSeconds: this.pauseThresholdSeconds, doomedColor: this.doomedColor, doomedEnabled: this.doomedEnabled,
+      pauseThresholdSeconds: this.pauseThresholdSeconds, doomedColor: this.doomedColor,
       timestampMode: this.timestampMode, timestampIntervalMinutes: this.timestampIntervalMinutes };
     const write = this.settingsWrite.then(() => this.saveData(data));
     this.settingsWrite = write.catch(() => {});
@@ -427,16 +431,6 @@ export default class HumanProofPlugin extends Plugin {
         this.scheduleTrackingMarkers();
       }
       throw error;
-    }
-  }
-
-  async setDoomedEnabled(enabled: boolean): Promise<void> {
-    const previous = this.doomedEnabled;
-    this.doomedEnabled = enabled;
-    try { await this.saveSettings(); }
-    catch (error) { if (this.doomedEnabled === enabled) this.doomedEnabled = previous; throw error; }
-    for (const leaf of this.app.workspace.getLeavesOfType(replayViewType)) {
-      if (leaf.view instanceof ReplayView) leaf.view.updateDoomedEnabled();
     }
   }
 

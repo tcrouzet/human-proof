@@ -3,6 +3,7 @@ export interface TimelinePoint {
   time: number;
   sequence: number;
   characters: number;
+  typingSince?: number;
 }
 
 export interface TimelineWindow {
@@ -10,6 +11,8 @@ export interface TimelineWindow {
   low: TimelinePoint;
   high: TimelinePoint;
   last: TimelinePoint;
+  firstTimed?: TimelinePoint;
+  lastTimed?: TimelinePoint;
   typingMs: number;
   typed: number;
   cutAt?: number;
@@ -24,7 +27,7 @@ export function typingSpeedLevel(wordsPerMinute: number) {
   return 'typingLevelExpert';
 }
 
-export function timelineRates(windows: readonly TimelineWindow[]): { rates: (number | null)[]; samples: number[] } {
+export function timelineRates(windows: readonly TimelineWindow[]) {
   const groups: { end: number; typed: number; duration: number }[] = [];
   let typed = 0, duration = 0;
   for (const [index, window] of windows.entries()) {
@@ -50,7 +53,10 @@ export function timelineRates(windows: readonly TimelineWindow[]): { rates: (num
       if (windows[index].typingMs > 0) rates[index] = rate;
     }
   }
-  return { rates, samples };
+  const sorted = [...samples].sort((a, b) => a - b);
+  const count = sorted.length;
+  const median = count ? (sorted[Math.floor((count - 1) / 2)] + sorted[Math.floor(count / 2)]) / 2 : null;
+  return { rates, samples, median };
 }
 
 export class WritingTimeline {
@@ -58,6 +64,7 @@ export class WritingTimeline {
   private elapsed = 0;
   private interval = 3000;
   private cutAt?: number;
+  private typingSince?: number;
 
   advance(delay: number, compress: boolean): void {
     this.elapsed += compress ? Math.min(delay, 1000) : delay;
@@ -65,17 +72,24 @@ export class WritingTimeline {
   }
 
   add(time: number, sequence: number, characters: number, typed = 0, typingMs = 0): void {
-    const point = { elapsed: this.elapsed, time, sequence, characters };
+    if (typingMs > 0) this.typingSince ??= this.elapsed - typingMs;
+    else this.typingSince = undefined;
+    const point = { elapsed: this.elapsed, time, sequence, characters, typingSince: this.typingSince };
+    const timed = typingMs > 0 ? point : undefined;
     const current = this.windows[this.windows.length - 1];
     if (current && this.cutAt === undefined && point.elapsed - current.first.elapsed < this.interval) {
       current.last = point;
+      if (timed) {
+        current.firstTimed ??= timed;
+        current.lastTimed = timed;
+      }
       if (characters < current.low.characters) current.low = point;
       if (characters > current.high.characters) current.high = point;
       current.typed += typed;
       current.typingMs += typingMs;
       return;
     }
-    this.windows.push({ first: point, low: point, high: point, last: point, typed, typingMs, cutAt: this.cutAt });
+    this.windows.push({ first: point, low: point, high: point, last: point, firstTimed: timed, lastTimed: timed, typed, typingMs, cutAt: this.cutAt });
     this.cutAt = undefined;
     if (this.windows.length > 1024) this.compact();
   }
@@ -85,6 +99,7 @@ export class WritingTimeline {
     for (let read = 0; read + 1 < this.windows.length; read += 2) {
       const left = this.windows[read], right = this.windows[read + 1];
       this.windows[read / 2] = { first: left.first, last: right.last, low: left.low.characters <= right.low.characters ? left.low : right.low,
+        firstTimed: left.firstTimed ?? right.firstTimed, lastTimed: right.lastTimed ?? left.lastTimed,
         high: left.high.characters >= right.high.characters ? left.high : right.high,
         typed: left.typed + right.typed, typingMs: left.typingMs + right.typingMs, cutAt: right.cutAt ?? left.cutAt };
     }

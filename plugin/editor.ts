@@ -1,11 +1,11 @@
 import { ViewPlugin, EditorView, type ViewUpdate } from '@codemirror/view';
 import { Transaction, type EditorState } from '@codemirror/state';
 import { editorInfoField } from 'obsidian';
-import type { Recorder } from './capture';
+import type { InputAction, Recorder } from './capture';
 
 export function captureExtension(recorder: () => Recorder | undefined, allowed: (path: string) => boolean) {
   const views = new Map<EditorView, string>();
-  const keys = new WeakMap<EditorView, { text: string; state: EditorState; time: number; path: string }>();
+  const keys = new WeakMap<EditorView, { text?: string; action?: InputAction; state: EditorState; time: number; path: string }>();
   const markdownFile = (view: EditorView) => {
     const file = view.state.field(editorInfoField, false)?.file;
     return file?.extension.toLowerCase() === 'md' ? file : null;
@@ -19,6 +19,11 @@ export function captureExtension(recorder: () => Recorder | undefined, allowed: 
     const previous = views.get(view);
     views.delete(view);
     if (previous && ![...views.values()].includes(previous)) recorder()?.release(previous);
+  };
+  const rememberAction = (view: EditorView, action: InputAction) => {
+    keys.delete(view);
+    const path = filePath(view);
+    if (path && view.hasFocus) keys.set(view, { action, state: view.state, time: performance.now(), path });
   };
   return [
     ViewPlugin.define(view => {
@@ -42,7 +47,8 @@ export function captureExtension(recorder: () => Recorder | undefined, allowed: 
           if (path) {
             const input = key?.path === path && performance.now() - key.time <= 250 ? key : undefined;
             for (const transaction of update.transactions) {
-              recorder()?.observe(path, transaction, input?.state === transaction.startState ? input.text : undefined);
+              const gesture = input?.state === transaction.startState ? input : undefined;
+              recorder()?.observe(path, transaction, gesture?.text, gesture?.action);
             }
           }
         },
@@ -61,8 +67,11 @@ export function captureExtension(recorder: () => Recorder | undefined, allowed: 
       },
       beforeinput(event, view) {
         const { inputType } = event;
-        if (!event.isTrusted || (inputType !== 'insertText' && inputType !== 'insertParagraph' && inputType !== 'insertLineBreak')) keys.delete(view);
+        if (inputType === 'insertReplacementText') rememberAction(view, 'replacement');
+        else if (inputType.startsWith('insertFromPaste')) rememberAction(view, 'paste');
+        else if (!event.isTrusted || (inputType !== 'insertText' && inputType !== 'insertParagraph' && inputType !== 'insertLineBreak')) keys.delete(view);
       },
+      paste(_event, view) { rememberAction(view, 'paste'); },
       pointerdown(_event, view) { keys.delete(view); },
       blur(_event, view) { keys.delete(view); }
     }),

@@ -10,6 +10,24 @@ export type JournalRow =
   | ['c', delay: number, ranges: [number, number][]]
   | ['t' | 'p' | 'x' | 'u' | 'r' | 'i' | 'd' | 'b' | 'f' | 'o' | 'm' | 'a' | 'e', delay: number, changes: Change[], userEvent?: string];
 
+// French Typos can insert a formatted quote directly or convert one already in the text.
+export function automaticQuote(removed: string, added: string): boolean {
+  if (!added.length || added.length > 2) return false;
+  if (added === '’' || added === '‘') return removed === '' || removed === "'";
+  if (added === '“' || added === '”') return removed === '' || removed === '"' || removed === "'" || removed === '’';
+  return /^(?:«[ \u00a0\u202f]?|[ \u00a0\u202f]?»)$/.test(added) && (removed === '' || removed === '"');
+}
+
+export function journalInput(row: Extract<JournalRow, { 2: Change[] }>, keyboardChecked: boolean): 'typing' | 'external' | 'typography' | undefined {
+  if (row[0] === 't' && keyboardChecked) {
+    const key = row[2][0][2];
+    const point = key.codePointAt(0);
+    if (point !== undefined && String.fromCodePoint(point) === key && row[2].every(change => change[2] === key)) return 'typing';
+  } else if (row[0] !== 'a' && row[0] !== 'e') return;
+  if (row[2].every(([, removed, added]) => automaticQuote(removed, added))) return 'typography';
+  if (row[0] !== 'e' || keyboardChecked || row[3] === 'insertReplacementText' || row[3] === 'remote') return 'external';
+}
+
 export const eventCodes: Record<string, Exclude<JournalRow[0], 2 | '=' | '@' | '+' | 'c'>> = {
   'input.type': 't', 'input.paste': 'p', 'delete.cut': 'x', undo: 'u', redo: 'r',
   'input.type.compose': 'i', delete: 'd', 'delete.backward': 'b', 'delete.forward': 'f',

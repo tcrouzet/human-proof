@@ -16,6 +16,7 @@ export interface RecordingStep {
 
 /** Half-open ranges in the complete before/after documents, in UTF-16 units. */
 export interface TextChange {
+	readonly automaticQuote?: true;
 	readonly fromBefore: number;
 	readonly toBefore: number;
 	readonly fromAfter: number;

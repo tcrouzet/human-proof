@@ -1,11 +1,11 @@
-import { setLocale } from './i18n';
-import { validateRecordingExport } from './recording-export';
+import { setLocale, t } from './i18n';
+import { validateRecordingExport, type RecordingExport } from './recording-export';
 
-async function validate(file: File, locale: string): Promise<void> {
+async function validate(file: File | RecordingExport, locale: string): Promise<void> {
   try {
     setLocale(locale);
     const headers = new Map<string, string>();
-    const result = await validateRecordingExport(await file.text(), async url => {
+    const result = await validateRecordingExport(file instanceof File ? await file.text() : file, async url => {
       const cached = headers.get(url);
       if (cached !== undefined) return cached;
       if (!navigator.onLine) throw new Error('offline');
@@ -16,7 +16,10 @@ async function validate(file: File, locale: string): Promise<void> {
       return text;
     });
     self.postMessage({ result });
-  } catch (error) { self.postMessage({ error: error instanceof Error ? error.message : String(error) }); }
+  } catch (error) {
+    const unreadable = error instanceof SyntaxError || (error instanceof DOMException && error.name === 'InvalidCharacterError');
+    self.postMessage({ error: unreadable ? t('invalidRecordingExport') : error instanceof Error ? error.message : String(error) });
+  }
 }
 
-self.onmessage = ({ data }: MessageEvent<{ file: File; locale: string }>) => { void validate(data.file, data.locale); };
+self.onmessage = ({ data }: MessageEvent<{ file: File | RecordingExport; locale: string }>) => { void validate(data.file, data.locale); };

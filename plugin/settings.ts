@@ -83,14 +83,6 @@ export class HumanProofSettings extends PluginSettingTab {
       type: 'group',
       heading: t('replay'),
       items: [{
-        name: t('doomedEnabled'),
-        desc: t('doomedEnabledHelp'),
-        render: setting => {
-          setting.addToggle(toggle => toggle.setValue(owner.doomedEnabled).onChange(enabled => {
-            void owner.setDoomedEnabled(enabled).catch(error => new Notice(error instanceof Error ? error.message : String(error)));
-          }));
-        }
-      }, {
         name: t('doomedColor'),
         desc: t('doomedColorHelp'),
         render: setting => {

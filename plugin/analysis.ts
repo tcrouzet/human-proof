@@ -1,5 +1,5 @@
 import { t, getLocale, type MessageKey } from './i18n';
-import { reconstructJournal, type Change } from './journal';
+import { automaticQuote, journalInput, reconstructJournal, type Change } from './journal';
 import type { Text } from '@codemirror/state';
 import { compareTextChanges } from './replay/doomed';
 import { Distribution, type DistributionSummary } from './statistics';
@@ -18,7 +18,7 @@ export interface WritingPhase {
 }
 
 type InputOrigin = 'typing' | 'paste' | 'imported' | 'composition' | 'restored' | 'external' | 'other';
-type OriginPart = { units: number; kind: InputOrigin };
+type OriginPart = { units: number; kind: InputOrigin | 'externalReplacement' };
 export const SHORT_FRAGMENT_LIMIT = 200;
 
 export interface WritingAnalysis {
@@ -61,6 +61,11 @@ export interface WritingAnalysis {
   compositions: number;
   unknownEdits: number;
   externalEdits: number;
+  externalInserted: number;
+  externalDeleted: number;
+  remainingExternalReplacements: number | null;
+  firstExternalSequence: number | null;
+  replacementInputs: number;
   legacyTypingEdits: number;
   importedStates: number;
   clockRegressions: number;
@@ -111,7 +116,8 @@ export function analyzeWriting(source: string, pauseThresholdMs: number): Writin
     typingSamples: 0, charactersPerMinute: null, conventionalWordsPerMinute: null, intervalMeanMs: null,
     intervalDeviationMs: null, intervalVariation: null, bursts: 0, longestBurstCharacters: 0,
     replacements: 0, interiorEdits: 0, pastes: 0, pastedCharacters: 0, largestPasteCharacters: 0,
-    pasteShare: null, cuts: 0, copies: 0, undo: 0, redo: 0, compositions: 0, unknownEdits: 0, externalEdits: 0, legacyTypingEdits: 0,
+    pasteShare: null, cuts: 0, copies: 0, undo: 0, redo: 0, compositions: 0, unknownEdits: 0, externalEdits: 0, replacementInputs: 0, legacyTypingEdits: 0,
+    externalInserted: 0, externalDeleted: 0, remainingExternalReplacements: null, firstExternalSequence: null,
     importedStates: 0, clockRegressions: 0, incompleteTail: false, pauseThresholdMs,
     endAdditions: 0, revisions: 0, revisionsAfterPause: 0, phaseCount: 0, phases: [],
     remainingOrigins: null, pastedTextChanged: false, internalMoves: 0, internalCopies: 0,
@@ -123,13 +129,13 @@ export function analyzeWriting(source: string, pauseThresholdMs: number): Writin
   let clipboard: { text: string; parts: OriginPart[] | null; cut: boolean } | undefined;
   let originWork = 0;
   const originWorkLimit = 1_000_000;
-  const attribute = (from: number, to: number, units: number, kind: InputOrigin, reused?: OriginPart[] | null) => {
+  const attribute = (from: number, to: number, units: number, kind: OriginPart['kind'], reused?: OriginPart[] | null) => {
     if (origins === null) return;
     originWork += origins.length;
     // Bound fragmented attribution work independently of journal length.
     if (originWork > originWorkLimit) { origins = null; stats.pastedTextChanged = null; return; }
     const next: NonNullable<typeof origins> = [];
-    const append = (units: number, kind: InputOrigin) => {
+    const append = (units: number, kind: OriginPart['kind']) => {
       if (units <= 0) return;
       const last = next[next.length - 1];
       if (last?.kind === kind) last.units += units;
@@ -278,7 +284,7 @@ export function analyzeWriting(source: string, pauseThresholdMs: number): Writin
     const date = new Date(time);
     days.add(`${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`);
   };
-  const countChanges = (changes: Change[], before: Text) => {
+  const countChanges = (changes: Change[], contentChanges: Change[], before: Text) => {
     let inserted = 0, deleted = 0;
     for (const [, removed, added] of changes) {
       inserted += characters(added);
@@ -286,8 +292,8 @@ export function analyzeWriting(source: string, pauseThresholdMs: number): Writin
     }
     stats.insertedCharacters += inserted;
     stats.deletedCharacters += deleted;
-    if (changes.some(([, removed, added]) => removed.length > 0 && added.length > 0)) stats.replacements++;
-    if (changes.some(([position, removed]) => !atWritingEnd(position + removed.length, before))) stats.interiorEdits++;
+    if (contentChanges.some(([, removed, added]) => removed.length > 0 && added.length > 0)) stats.replacements++;
+    if (contentChanges.some(([position, removed]) => !atWritingEnd(position + removed.length, before))) stats.interiorEdits++;
     return { inserted, deleted };
   };
   const result = reconstructJournal(source, (row, before) => {
@@ -346,8 +352,10 @@ export function analyzeWriting(source: string, pauseThresholdMs: number): Writin
       }
       return;
     }
-    const { inserted, deleted } = countChanges(row[2], before);
-    const external = code === 'e' && (keyboardChecked || row[3] === 'input.type');
+    const input = journalInput(row, keyboardChecked);
+    const typing = input === 'typing', external = input === 'external';
+    const contentChanges = input === 'typography' ? [] : external ? row[2].filter(([, removed, added]) => !automaticQuote(removed, added)) : row[2];
+    const { inserted, deleted } = countChanges(row[2], contentChanges, before);
     if (code === 'x') clipboard = copied(row[2].map(([position, removed]) => [position, position + removed.length]), before, true);
     const transfer = code === 'p' ? clipboard : code === 'm' ? copied(row[2].filter(([, removed]) => removed.length > 0).map(([position, removed]) => [position, position + removed.length]), before, true) : undefined;
     const insertions = row[2].filter(([, , added]) => added.length > 0);
@@ -357,15 +365,24 @@ export function analyzeWriting(source: string, pauseThresholdMs: number): Writin
       if (moved) stats.internalMoves++;
       else stats.internalCopies++;
     }
-    const typing = code === 't' && keyboardChecked;
     const origin: InputOrigin = external ? 'external' : typing ? 'typing' : code === 'p' ? 'paste' : code === 'i' ? 'composition' : code === 'u' || code === 'r' ? 'restored' : 'other';
     for (let index = row[2].length - 1; index >= 0; index--) {
       const [position, removed, added] = row[2][index];
-      attribute(position, position + removed.length, added.length, reused ? 'other' : origin, reused && added.length > 0 ? transfer.parts : undefined);
+      const quote = (external || input === 'typography') && automaticQuote(removed, added);
+      if (quote && removed.length === 1) {
+        // Keep the original quote's attribution, adding only the guillemet's spacing.
+        if (added.length > 1) {
+          const space = added.startsWith('«') ? position + 1 : position;
+          attribute(space, space, added.length - 1, 'other');
+        }
+        continue;
+      }
+      const kind = quote ? 'other' : external && removed && added ? 'externalReplacement' : reused ? 'other' : origin;
+      attribute(position, position + removed.length, added.length, kind, reused && added.length > 0 ? transfer.parts : undefined);
     }
     const singleTyping = typing && row[2].length === 1 && inserted > 0;
     const linear = singleTyping && row[2][0][1] === '';
-    if (typing && !singleTyping) stats.typedCharacters += inserted;
+    if (typing && !singleTyping) stats.typedCharacters++;
     if (code === 't' && !keyboardChecked) stats.legacyTypingEdits++;
     replaySequence++;
     tick(row[1], singleTyping ? inserted : null, linear ? row[2][0][0] : -1, linear ? row[2][0][2].length : 0);
@@ -373,7 +390,7 @@ export function analyzeWriting(source: string, pauseThresholdMs: number): Writin
     for (const [position, removed, added] of row[2]) { end = position + offset + added.length; offset += added.length - removed.length; }
     if (external) lastEditEnd = undefined;
     else recordReturn(row[2][0][0], end, before);
-    const revision = !external && (deleted > 0 || row[2].some(([position]) => !atWritingEnd(position, before)));
+    const revision = input !== 'typography' && !external && (deleted > 0 || row[2].some(([position]) => !atWritingEnd(position, before)));
     const endAddition = !external && inserted > 0 && deleted === 0 && row[2].every(([position]) => atWritingEnd(position, before));
     edited(external ? 'external' : reused ? moved ? 'move' : 'reuse' : code === 'p' ? 'paste' : revision ? 'revision' : endAddition ? 'draft' : 'other', inserted, deleted, revision, endAddition);
     if (code === 'p') { stats.pastes++; stats.pastedCharacters += inserted; stats.largestPasteCharacters = Math.max(stats.largestPasteCharacters, inserted); }
@@ -388,8 +405,15 @@ export function analyzeWriting(source: string, pauseThresholdMs: number): Writin
     if (code === 'u') stats.undo++;
     if (code === 'r') stats.redo++;
     if (code === 'i') stats.compositions++;
-    if (external) stats.externalEdits++;
-    else if (code === 'e') stats.unknownEdits++;
+    if (external) {
+      if (code === 'e' && row[3] === 'insertReplacementText') stats.replacementInputs++;
+      stats.externalEdits++;
+      for (const [, removed, added] of contentChanges) {
+        stats.externalInserted += characters(added);
+        stats.externalDeleted += characters(removed);
+      }
+      stats.firstExternalSequence ??= replaySequence;
+    } else if (code === 'e' && input !== 'typography') stats.unknownEdits++;
   });
   finishPhase();
   finishBurst();
@@ -403,9 +427,14 @@ export function analyzeWriting(source: string, pauseThresholdMs: number): Writin
     const counts: Record<InputOrigin, number> = { typing: 0, paste: 0, imported: 0, composition: 0, restored: 0, external: 0, other: 0 };
     const parts = origins;
     let index = 0, position = 0, end = parts[0]?.units ?? 0;
+    stats.remainingExternalReplacements = 0;
     for (const point of result.text) {
       while (position >= end && index < parts.length - 1) end += parts[++index].units;
-      counts[position + point.length <= end ? parts[index].kind : 'other']++;
+      const kind = position + point.length <= end ? parts[index].kind : 'other';
+      if (kind === 'externalReplacement') {
+        stats.remainingExternalReplacements++;
+        counts.external++;
+      } else counts[kind]++;
       position += point.length;
     }
     stats.remainingOrigins = counts;
@@ -449,7 +478,6 @@ export function interpretWriting(stats: WritingAnalysis): { title: string; text:
     if (stats.largeInsertions > 0 && remaining.paste <= stats.finalCharacters / 2) add('findingLargeInsertionTitle', 'findingLargeInsertionText', values);
   } else add('findingAttributionLimitedTitle', 'findingAttributionLimitedText');
   if (stats.internalMoves || stats.internalCopies) add('findingInternalReuseTitle', 'findingInternalReuseText', { moves: numbers.format(stats.internalMoves), copies: numbers.format(stats.internalCopies) });
-  if (stats.externalEdits) add('findingExternalTitle', 'findingExternalText', { count: numbers.format(stats.externalEdits) });
   if (stats.typingIntervals) add('findingRhythmTitle', 'findingRhythmText', { median: numbers.format(stats.typingIntervals.median),
     low: numbers.format(stats.typingIntervals.p25), high: numbers.format(stats.typingIntervals.p75), count: numbers.format(stats.typingIntervals.count) });
   if (stats.revisions > 0) add('findingRevisedTitle', 'findingRevisedText', { count: numbers.format(stats.revisions), afterPause: numbers.format(stats.revisionsAfterPause) });

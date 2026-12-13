@@ -18,6 +18,7 @@ export interface CheckedRecording {
   journal: string;
   events: number;
   verifiedEvents: number;
+  journalSHA256: string;
   proofs: { note: string; events: number; status: 'verified' | 'pending' | 'unavailable'; block?: BitcoinAnchor }[];
 }
 
@@ -27,12 +28,13 @@ export async function makeRecordingExport(note: string, journal: string, checkpo
   return { format: 'human-proof-export-v1', note, journal, journalSHA256: await sha256(encode(journal)), checkpoints };
 }
 
-export async function validateRecordingExport(raw: string, readText: (url: string) => Promise<string>): Promise<CheckedRecording> {
-  const value = JSON.parse(raw) as Partial<RecordingExport> | null;
+export async function validateRecordingExport(raw: string | RecordingExport, readText: (url: string) => Promise<string>): Promise<CheckedRecording> {
+  const value = (typeof raw === 'string' ? JSON.parse(raw) : raw) as Partial<RecordingExport> | null;
   if (!value || value.format !== 'human-proof-export-v1' || !validVaultFolder(value.note) || !/\.md$/i.test(value.note)
     || typeof value.journal !== 'string' || !Array.isArray(value.checkpoints)) throw new Error(t('invalidRecordingExport'));
   const journal = encode(value.journal);
-  if (await sha256(journal) !== value.journalSHA256) throw new Error(t('exportDigestMismatch'));
+  const journalSHA256 = await sha256(journal);
+  if (journalSHA256 !== value.journalSHA256) throw new Error(t('exportDigestMismatch'));
   const { events, incompleteTail } = reconstructJournal(value.journal);
   if (incompleteTail) throw new Error(t('incompleteJournal'));
 
@@ -74,5 +76,5 @@ export async function validateRecordingExport(raw: string, readText: (url: strin
       proofs.push({ ...prefix, status: 'unavailable' });
     }
   }
-  return { note: value.note, journal: value.journal, events, verifiedEvents, proofs };
+  return { note: value.note, journal: value.journal, events, verifiedEvents, journalSHA256, proofs };
 }

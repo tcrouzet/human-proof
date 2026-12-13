@@ -3,6 +3,7 @@ import { Text, Transaction, type EditorSelection } from '@codemirror/state';
 import { HistoryStore } from './history';
 import { encodeRows, eventCodes, reconstructJournal, type Change, type JournalRow } from './journal';
 export { reconstructJournal } from './journal';
+export type InputAction = 'replacement' | 'paste';
 
 interface Pending {
   record: JournalRow;
@@ -107,7 +108,7 @@ export class Recorder {
     try { this.session(path, doc); } catch (error) { this.fail(error); }
   }
 
-  observe(path: string, transaction: Transaction, key?: string): void {
+  observe(path: string, transaction: Transaction, key?: string, action?: InputAction): void {
     if (this.error || this.stopped || !transaction.docChanged) return;
     const started = performance.now();
     try {
@@ -121,7 +122,10 @@ export class Recorder {
       transaction.changes.iterChanges((from, to, _fromAfter, _toAfter, inserted) => {
         changes.push([from, transaction.startState.doc.sliceString(from, to), inserted.toString()]);
       });
-      const userEvent = transaction.annotation(Transaction.userEvent);
+      const userEvent = action === 'replacement' ? 'insertReplacementText'
+        : transaction.annotation(Transaction.remote) ? 'remote'
+        : action === 'paste' || transaction.isUserEvent('input.paste') ? 'input.paste'
+        : transaction.annotation(Transaction.userEvent);
       const delay = this.delay(session);
       const ranges = transaction.startState.selection.ranges;
       const singlePoint = key !== undefined && (key.length === 1 || (key.length === 2 && key.codePointAt(0)! > 0xffff));
@@ -131,7 +135,8 @@ export class Recorder {
         this.enqueue(session, ['+', delay, changes[0][0], changes[0][2]]);
       } else {
         const code = userEvent === 'input.type' ? (keyboard ? 't' : undefined)
-          : transaction.isUserEvent('input.type.compose') ? 'i'
+          : userEvent?.startsWith('input.type.compose.') ? 'i'
+          : userEvent?.startsWith('input.complete.') ? 'a'
           : Object.prototype.hasOwnProperty.call(eventCodes, userEvent ?? '') ? eventCodes[userEvent!] : undefined;
         this.enqueue(session, code ? [code, delay, changes] : userEvent ? ['e', delay, changes, userEvent] : ['e', delay, changes]);
       }

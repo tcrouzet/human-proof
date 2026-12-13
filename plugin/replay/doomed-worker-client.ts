@@ -1,3 +1,4 @@
+import type { RecordingStep } from './recording/types';
 import { t } from '../i18n';
 import source from './doomed-worker.ts?worker';
 import type { DoomedComparison } from './doomed';
@@ -8,7 +9,7 @@ export class DoomedWorker {
   private failed = false;
   private result?: { resolve: (value: DoomedComparison) => void; reject: (error: Error) => void };
 
-  compare(text: string, finalText: string): Promise<DoomedComparison> {
+  compare(sequence: number, steps: readonly RecordingStep[]): Promise<DoomedComparison> {
     if (this.failed) return Promise.reject(new Error(t('doomedUnavailable')));
     return new Promise((resolve, reject) => {
       if (this.result) { reject(new Error(t('comparisonBusy'))); return; }
@@ -26,8 +27,8 @@ export class DoomedWorker {
           };
           worker.onerror = event => { event.preventDefault(); if (this.worker === worker) this.fail(); };
           worker.onmessageerror = () => { if (this.worker === worker) this.fail(); };
-          worker.postMessage({ text, finalText });
-        } else this.worker.postMessage({ text });
+          worker.postMessage({ sequence, steps });
+        } else this.worker.postMessage({ sequence });
       } catch { this.fail(); }
     });
   }

@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { EditorState, EditorSelection } = require('@codemirror/state');
-const { fixture, HistoryStore, Recorder, reconstructJournal, validVaultFolder, encodeRows, replayRecording, ReplayController, compareDoomed, DoomedPresentation, DOOMED_LIMITS, analyzeWriting, interpretWriting, Distribution, timelineRates, setLocale, t, makeCheckpoint, readCheckpoint } = require('./recording-fixture.cjs');
+const { fixture, HistoryStore, Recorder, reconstructJournal, validVaultFolder, encodeRows, replayRecording, ToolHistory, DoomedHistory, ReplayController, compareDoomed, DoomedPresentation, DOOMED_LIMITS, analyzeWriting, interpretWriting, Distribution, timelineRates, setLocale, t, makeCheckpoint, readCheckpoint } = require('./recording-fixture.cjs');
 setLocale('fr');
 
 async function setup(t) {
@@ -316,12 +316,72 @@ test('Renaming a note follows its path and preserves an occupied destination', a
   assert.equal(reconstructJournal(await store.read('Content/Autre.md')).text, 'Autre');
 });
 
-test('Replay holds each long pause for three seconds at the recorded position regardless of speed', t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const decoded = replayRecording(encodeRows([[2, 0, ''], ['+', 5000, 0, 'a'], ['+', 5001, 1, 'b']]));
-  const player = new ReplayController(decoded.recording, { set: setTimeout, clear: clearTimeout }, decoded.delays);
+test('Seeking keeps replay running at the selected rate and preserves an explicit pause', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
+  const { recording, delays } = replayRecording(encodeRows([[2, 0, ''], ['+', 200, 0, 'abcdef', Array(5).fill(200)]]));
+  const player = new ReplayController(recording, { set: setTimeout, clear: clearTimeout, now: Date.now }, delays);
   t.after(() => player.dispose());
-  player.setRate(1);
+  player.setRate(2);
+  player.play();
+  t.mock.timers.tick(80);
+  player.requestSeek(1);
+  player.requestSeek(3);
+  player.commitSeek();
+  assert.equal(player.state.text, 'abc');
+  assert.equal(player.state.playing, true);
+  t.mock.timers.tick(99);
+  assert.equal(player.state.text, 'abc');
+  t.mock.timers.tick(1);
+  assert.equal(player.state.text, 'abcd');
+  player.requestSeek(1);
+  t.mock.timers.tick(16);
+  assert.equal(player.state.text, 'a');
+  t.mock.timers.tick(100);
+  assert.equal(player.state.text, 'ab');
+  player.pause();
+  player.requestSeek(3);
+  player.commitSeek();
+  t.mock.timers.tick(200);
+  assert.equal(player.state.text, 'abc');
+  assert.equal(player.state.playing, false);
+  player.play();
+  player.requestSeek(6);
+  player.commitSeek();
+  assert.equal(player.state.text, 'abcdef');
+  assert.equal(player.state.playing, false);
+});
+
+test('Replay changes speed during the current interval and catches up to the selected rate', () => {
+  const { recording, delays } = replayRecording(encodeRows([[2, 0, ''],
+    ['+', 100, 0, 'abcdef', [100, 100, 100, 100, 100]]]));
+  let now = 0, next;
+  const clock = { now: () => now, set: (run, delay) => (next = { run, delay }), clear: () => { next = undefined; } };
+  const player = new ReplayController(recording, clock, delays);
+  try {
+    player.setRate(1);
+    player.play();
+    assert.equal(next.delay, 100);
+    now = 60;
+    player.setRate(10);
+    assert.equal(next.delay, 4);
+    now = 85;
+    next.run();
+    assert.equal(player.state.text, 'abc');
+    assert.equal(next.delay, 9);
+    player.setRate(0.5);
+    assert.equal(next.delay, 180);
+    now = 265;
+    next.run();
+    assert.equal(player.state.text, 'abcd');
+  } finally { player.dispose(); }
+});
+
+test('Replay holds each long pause in inverse proportion to playback speed, including mid-pause rate changes', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
+  const decoded = replayRecording(encodeRows([[2, 0, ''], ['+', 5000, 0, 'a'], ['+', 5001, 1, 'b']]));
+  const player = new ReplayController(decoded.recording, { set: setTimeout, clear: clearTimeout, now: Date.now }, decoded.delays);
+  t.after(() => player.dispose());
+  player.setRate(10);
   player.play();
   assert.equal(player.state.pauseMs, null, 'Exactly five seconds is not skipped');
   player.pause();
@@ -329,9 +389,9 @@ test('Replay holds each long pause for three seconds at the recorded position re
   player.play();
   assert.equal(player.state.pauseMs, 5000);
   assert.equal(player.state.text, '');
-  t.mock.timers.tick(1000);
+  t.mock.timers.tick(400);
   player.setRate(32);
-  t.mock.timers.tick(1999);
+  t.mock.timers.tick(187);
   assert.equal(player.state.text, '');
   t.mock.timers.tick(1);
   assert.equal(player.state.text, 'a');
@@ -341,7 +401,11 @@ test('Replay holds each long pause for three seconds at the recorded position re
   player.setPauseThreshold(5000);
   player.play();
   assert.equal(player.state.pauseMs, 5001);
-  player.pause();
+  player.setRate(10);
+  t.mock.timers.tick(999);
+  assert.equal(player.state.text, 'a');
+  t.mock.timers.tick(1);
+  assert.equal(player.state.text, 'ab');
   assert.equal(player.state.pauseMs, null);
   assert.throws(() => player.setPauseThreshold(0), /invalide/);
   assert.throws(() => player.setPauseThreshold(NaN), /invalide/);
@@ -378,14 +442,27 @@ test('Doomed compares historical text with the final text without inserting futu
   assert.deepEqual(compareDoomed('a'.repeat(DOOMED_LIMITS.inputUnits), 'b'), { status: 'unavailable', reason: 'work-limit' });
 });
 
-test('Doomed can toggle during playback and clears cached comparisons when changing recordings', async () => {
+test('Replay strikes the original occurrence from its first character and colors only the subsequent tool replacement', () => {
+  const rows = [[2, 0, '', 1], ['+', 0, 0, 'ici ici', Array(6).fill(0)],
+    ['e', 0, [[0, 'ici', 'là']], 'insertReplacementText'], ['+', 0, 6, 'x'.repeat(160), Array(159).fill(0)],
+    ['b', 0, [[0, 'là', '']]], ['p', 0, [[0, '', 'ici']]]];
+  const { recording, toolSteps } = replayRecording(encodeRows(rows));
+  const doomed = new DoomedHistory(recording.steps);
+  const tools = new ToolHistory(recording.steps, toolSteps);
+  for (const sequence of [1, 2, 3, 7, 8, 151, 169, 170, 8, 1, 0]) {
+    const expected = sequence === 0 || sequence >= 169 ? [] : [{ from: 0, to: Math.min(sequence < 8 ? 3 : 2, sequence) }];
+    assert.deepEqual(doomed.at(sequence), expected);
+    assert.deepEqual(tools.at(sequence), sequence >= 8 && sequence < 169 ? [{ from: 0, to: 2 }] : []);
+  }
+});
+
+test('Doomed marks deletions automatically on opening replay and clears them on closing', async () => {
   const decoded = replayRecording(encodeRows([[2, 0, 'ab😀cd'], ['x', 0, [[2, '😀', '']]]]));
   const player = new ReplayController(decoded.recording, { set: setTimeout, clear: clearTimeout }, decoded.delays);
-  const doomed = new DoomedPresentation(async (text, finalText) => compareDoomed(text, finalText), () => {});
+  const doomed = new DoomedPresentation(async (sequence, steps) => ({ status: 'ready', ranges: new DoomedHistory(steps).at(sequence) }), () => {});
   try {
     doomed.bind(player);
-    assert.equal(doomed.display.enabled, false);
-    doomed.toggle();
+    assert.equal(doomed.display.waiting, true);
     assert.deepEqual(doomed.display.ranges, []);
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(doomed.display.ranges, [{ from: 2, to: 4 }]);
@@ -394,10 +471,9 @@ test('Doomed can toggle during playback and clears cached comparisons when chang
     assert.deepEqual(doomed.display.ranges, []);
     player.previous();
     assert.deepEqual(doomed.display.ranges, [{ from: 2, to: 4 }]);
-    doomed.toggle();
-    assert.deepEqual(doomed.display.ranges, []);
     doomed.bind(undefined);
-    assert.equal(doomed.display.enabled, false);
+    assert.deepEqual(doomed.display.ranges, []);
+    assert.equal(doomed.display.message, '');
   } finally { doomed.dispose(); player.dispose(); }
 });
 
@@ -406,10 +482,9 @@ test('Doomed keeps one comparison active and replaces intermediate requests with
   const player = new ReplayController(decoded.recording, { set: setTimeout, clear: clearTimeout }, decoded.delays);
   const requests = [];
   let notifications = 0;
-  const doomed = new DoomedPresentation((text, finalText) => new Promise(resolve => requests.push({ text, finalText, resolve })), () => notifications++);
+  const doomed = new DoomedPresentation((sequence, steps) => new Promise(resolve => requests.push({ sequence, steps, resolve })), () => notifications++);
   try {
     doomed.bind(player);
-    doomed.toggle();
     void doomed.display;
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(requests.length, 1);
@@ -420,7 +495,8 @@ test('Doomed keeps one comparison active and replaces intermediate requests with
     assert.equal(requests.length, 1);
     requests[0].resolve({ status: 'ready', ranges: [] });
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(requests.map(request => request.text), ['a', 'abc']);
+    assert.deepEqual(requests.map(request => request.sequence), [0, 2]);
+    assert.ok(requests.every(request => request.steps === player.recording.steps));
     assert.equal(notifications, 0, 'A stale result does not refresh the current step');
     player.play();
     assert.deepEqual(doomed.display.snapshot, { sequence: 0, text: 'a' });
@@ -457,10 +533,11 @@ test('Typing speed pools a short burst after a pause with timed typing before re
   assert.equal(short.at(-1).last.characters, 2);
   assert.equal(short.at(-1).typed, 1);
   assert.deepEqual(timelineRates(short).samples, []);
+  assert.equal(timelineRates(short).median, null);
 
   rows.push(['+', 9000, 2, 'cdefg', [500, 500, 500, 500]], ['+', 9000, 7, 'hi', [405]]);
   const result = timelineRates(analyzeWriting(encodeRows(rows), 5000).timeline);
-  assert.deepEqual(result, { rates: [null, 144, 144, 144], samples: [144] });
+  assert.deepEqual(result, { rates: [null, 144, 144, 144], samples: [144], median: 144 });
 });
 
 test('Only keyboard-checked edits contribute to timing in mixed journals', () => {
@@ -477,6 +554,100 @@ test('Only keyboard-checked edits contribute to timing in mixed journals', () =>
   assert.equal(stats.timeline.reduce((sum, window) => sum + window.typingMs, 0), 200);
   assert.equal(reconstructJournal(source).text, 'Xbcde');
   assert.equal(replayRecording(source).recording.steps.length, 6);
+});
+
+test('Replay preserves tool text across typing, deletion, session resumes and seeks', () => {
+  const rows = [[2, 0, 'mot', 1], ['e', 0, [[0, 'mot', 'chat']], 'insertReplacementText'],
+    ['+', 0, 2, '😀'], ['p', 0, [[0, '', '!']]], ['b', 0, [[2, 'h', '']]],
+    ['=', 100, 'Pré !c😀at.', 1], ['e', 0, [[5, 'c', ''], [8, 'a', 'A']]], ['@', 200],
+    ['e', 0, [[0, '', '?']], 'input.type']];
+  const { recording, toolSteps } = replayRecording(encodeRows(rows));
+  assert.deepEqual([...toolSteps], [1, 6]);
+  const history = new ToolHistory(recording.steps, toolSteps);
+  const ranges = seq => history.at(seq).map(({ from, to }) => [from, to]);
+  assert.deepEqual(ranges(1), [[0, 4]]);
+  assert.deepEqual(ranges(3), [[1, 3], [5, 7]]);
+  assert.deepEqual(ranges(5), [[5, 6], [8, 10]]);
+  assert.deepEqual(ranges(7), [[8, 10]]);
+  assert.deepEqual(ranges(0), []);
+  assert.deepEqual(ranges(4), [[1, 2], [4, 6]]);
+  assert.deepEqual(ranges(7), [[8, 10]]);
+});
+
+test('French Typos punctuation is neutral in analysis and replay, including alongside a word replacement', () => {
+  const rows = [[2, 0, "l'ami", 1], ['e', 10, [[1, "'", '’']]],
+    ['e', 10, [[5, '', '«\u00a0']]], ['e', 10, [[7, '', '\u202f»']]],
+    ['e', 10, [[9, '', '’']]], ['e', 10, [[9, '’', '“']], 'insertReplacementText']];
+  const source = encodeRows(rows);
+  const stats = analyzeWriting(source, 5000);
+  assert.equal(stats.externalEdits, 0);
+  assert.equal(stats.replacementInputs, 0);
+  assert.equal(stats.replacements, 0);
+  assert.equal(stats.remainingExternalReplacements, 0);
+  const { recording, toolSteps } = replayRecording(source);
+  assert.equal(toolSteps.size, 0);
+  assert.deepEqual(new DoomedHistory(recording.steps).at(0), []);
+  const mixed = encodeRows([[2, 0, "'mot", 1],
+    ['e', 0, [[0, "'", '’'], [1, 'mot', 'chat']], 'insertReplacementText'],
+    ['e', 0, [[5, '', '!']]], ['b', 0, [[4, 't', '']]]]);
+  const result = analyzeWriting(mixed, 5000);
+  assert.equal(result.externalEdits, 2);
+  assert.equal(result.remainingExternalReplacements, 3);
+  assert.equal(result.finalCharacters, 5);
+  assert.equal(result.remainingOrigins.external, 4);
+  assert.equal(result.externalInserted, 5);
+  const replay = replayRecording(mixed);
+  assert.deepEqual(new ToolHistory(replay.recording.steps, replay.toolSteps).at(1), [{ from: 1, to: 5 }]);
+});
+
+test('A paste and a one-click correction keep their text but contribute no typing speed', async t => {
+  const { recorder, journals } = await setup(t);
+  let state = EditorState.create();
+  for (const [from, to, insert, key, action] of [
+    [0, 0, 'a', 'a'], [1, 1, 'b', 'b'], [2, 2, ' book', undefined, 'paste'],
+    [2, 7, ' two books', undefined, 'replacement'], [12, 12, '!', '!']
+  ]) {
+    const transaction = state.update({ changes: { from, to, insert }, selection: { anchor: from + insert.length }, userEvent: 'input.type' });
+    recorder.observe('Note.md', transaction, key, action);
+    state = transaction.state;
+  }
+  await recorder.flush();
+  const [{ text }] = await journals();
+  const rows = text.trimEnd().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(rows.map(row => row[0]), [2, '+', 'p', 'e', '+']);
+  assert.equal(rows[3][3], 'insertReplacementText');
+  rows[1][4] = [2000];
+  const stats = analyzeWriting(encodeRows(rows), 5000);
+  assert.equal(stats.pastes, 1);
+  assert.equal(stats.externalEdits, 1);
+  assert.equal(stats.replacementInputs, 1);
+  assert.equal(stats.firstExternalSequence, 4);
+  assert.equal(stats.externalInserted, 10);
+  assert.equal(stats.externalDeleted, 5);
+  assert.equal(stats.typedCharacters, 3);
+  assert.equal(stats.typingSamples, 1);
+  assert.equal(stats.charactersPerMinute, 30);
+  assert.equal(timelineRates(stats.timeline).median, 30);
+  const window = stats.timeline.at(-1);
+  assert.equal(window.last.typingSince, undefined);
+  assert.equal(stats.timeline.flatMap(part => part.lastTimed ? [part.lastTimed.sequence] : []).at(-1), 2);
+  assert.equal(reconstructJournal(text).text, 'ab two books!');
+  const bulk = analyzeWriting(encodeRows([[2, 0, '', 1], ['+', 100, 0, 'a'], ['t', 10, [[0, 'a', 'several words']]]]), 5000);
+  assert.equal(bulk.externalEdits, 1);
+  assert.equal(bulk.charactersPerMinute, null);
+});
+
+test('Unmatched edits are reported even when the final text is empty, while gaps and ordinary editor gestures stay separate', () => {
+  const rows = [[2, 0, 'old'], ['e', 10, [[0, 'old', 'older']], 'input.type'],
+    ['=', 100, 'word', 1], ['p', 10, [[4, '', '!']]], ['u', 10, [[4, '!', '']]],
+    ['i', 10, [[4, '', 'é']]], ['b', 10, [[4, 'é', '']]], ['e', 10, [[0, 'word', '']]]];
+  const stats = analyzeWriting(encodeRows(rows), 5000);
+  assert.equal(stats.unknownEdits, 1);
+  assert.equal(stats.externalEdits, 1);
+  assert.equal(stats.externalInserted, 0);
+  assert.equal(stats.externalDeleted, 4);
+  assert.equal(stats.finalCharacters, 0);
+  assert.equal(stats.firstExternalSequence, replayRecording(encodeRows(rows)).recording.steps.length);
 });
 
 test('Distributions include repeated values in interpolated quantiles and unscaled MAD', () => {
@@ -592,22 +763,22 @@ test('Analysis does not assign a speed to zero-delay bursts, pastes or IME; revi
 
 test('Final attribution follows paste edits, Unicode, atomic ranges and undo without inventing restored origins', () => {
   const rows = [[2, 0, 'ab😀cd', 1], ['p', 0, [[2, '', 'XY']]], ['+', 100, 3, 'z'], ['d', 100, [[4, 'Y', '']]],
-    ['t', 100, [[0, 'a', 'Q'], [7, 'd', '!']]], ['u', 100, [[0, 'Q', 'a']]], ['@', 1000, 1], ['c', 100, [[0, 1]]]];
+    ['t', 100, [[0, 'a', 'Q'], [7, 'd', 'Q']]], ['u', 100, [[0, 'Q', 'a']]], ['@', 1000, 1], ['c', 100, [[0, 1]]]];
   const stats = analyzeWriting(encodeRows(rows), 5000);
-  assert.equal(reconstructJournal(encodeRows(rows)).text, 'abXz😀c!');
+  assert.equal(reconstructJournal(encodeRows(rows)).text, 'abXz😀cQ');
   assert.deepEqual(stats.remainingOrigins, { typing: 2, paste: 1, imported: 3, composition: 0, restored: 1, external: 0, other: 0 });
   assert.equal(Object.values(stats.remainingOrigins).reduce((sum, count) => sum + count, 0), stats.finalCharacters);
   assert.equal(stats.pastedTextChanged, true);
   assert.ok(interpretWriting(stats).every(finding => finding.title !== t('findingLargeInsertionTitle')));
   const resumed = analyzeWriting(encodeRows([...rows, ['=', 2000, 'fin', 1], ['+', 100, 3, '!']]), 5000);
   assert.deepEqual(resumed.remainingOrigins, { typing: 1, paste: 0, imported: 3, composition: 0, restored: 0, external: 0, other: 0 });
-  const empty = analyzeWriting(encodeRows([...rows, ['d', 100, [[0, 'abXz😀c!', '']]]]), 5000);
+  const empty = analyzeWriting(encodeRows([...rows, ['d', 100, [[0, 'abXz😀cQ', '']]]]), 5000);
   assert.equal(Object.values(empty.remainingOrigins).reduce((sum, count) => sum + count, 0), 0);
   assert.equal(interpretWriting(empty)[0].title, t('findingEmptyTitle'));
 });
 
 test('Internal copies, cut/paste and drag moves retain the source attribution', () => {
-  const rows = [[2, 0, '', 1], ['t', 10, [[0, '', 'abcd']]], ['c', 10, [[0, 2]]], ['p', 10, [[4, '', 'ab']]],
+  const rows = [[2, 0, '', 1], ['+', 10, 0, 'abcd', [10, 10, 10]], ['c', 10, [[0, 2]]], ['p', 10, [[4, '', 'ab']]],
     ['x', 10, [[2, 'cd', '']]], ['p', 10, [[0, '', 'cd']]], ['m', 10, [[0, 'cd', ''], [6, '', 'cd']]]];
   const stats = analyzeWriting(encodeRows(rows), 5000);
   assert.equal(reconstructJournal(encodeRows(rows)).text, 'ababcd');
@@ -645,11 +816,11 @@ test('Fragmented attribution stops at its work budget without discarding general
 });
 
 test('Unobserved corrections preserve the attribution of unchanged text between separate replacements', () => {
-  const rows = [[2, 0, '', 1], ['t', 100, [[0, '', 'abcd😀efgh']]], ['=', 1000, 'abXd😀efYh', 1]];
+  const rows = [[2, 0, '', 1], ['+', 100, 0, 'abcd😀efgh', Array(8).fill(100)], ['=', 1000, 'abXd😀efYh', 1]];
   const stats = analyzeWriting(encodeRows(rows), 5000);
   assert.deepEqual(stats.remainingOrigins, { typing: 7, paste: 0, imported: 2, composition: 0, restored: 0, external: 0, other: 0 });
   assert.equal(interpretWriting(stats)[0].title, t('findingTypedTitle'));
-  const ambiguous = analyzeWriting(encodeRows([[2, 0, '', 1], ['t', 100, [[0, '', 'ab']]], ['=', 1000, 'ba', 1]]), 5000);
+  const ambiguous = analyzeWriting(encodeRows([[2, 0, '', 1], ['+', 100, 0, 'ab', [100]], ['=', 1000, 'ba', 1]]), 5000);
   assert.deepEqual(ambiguous.remainingOrigins, { typing: 1, paste: 0, imported: 1, composition: 0, restored: 0, external: 0, other: 0 });
 });
 
@@ -675,7 +846,7 @@ test('Analysis separates revisions after pauses and retains the largest characte
   assert.equal(stats.phases.at(-1).inserted, 100);
 });
 
-test('Disabling deleted passage highlights cancels pending results and re-enabling recomputes them', async () => {
+test('Closing replay cancels pending results and reopening recomputes deleted passages', async () => {
   const decoded = replayRecording(encodeRows([[2, 0, 'ab'], ['x', 0, [[1, 'b', '']]]]));
   const player = new ReplayController(decoded.recording, { set: setTimeout, clear: clearTimeout }, decoded.delays);
   const requests = [];
@@ -683,15 +854,14 @@ test('Disabling deleted passage highlights cancels pending results and re-enabli
   const doomed = new DoomedPresentation(() => new Promise(resolve => requests.push(resolve)), () => notifications++);
   try {
     doomed.bind(player);
-    doomed.setEnabled(true);
     void doomed.display;
     await new Promise(resolve => setImmediate(resolve));
-    doomed.setEnabled(false);
+    doomed.bind(undefined);
     requests[0]({ status: 'ready', ranges: [{ from: 1, to: 2 }] });
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(notifications, 0);
-    assert.equal(doomed.display.enabled, false);
-    doomed.setEnabled(true);
+    assert.equal(doomed.display.message, '');
+    doomed.bind(player);
     void doomed.display;
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(requests.length, 2);
@@ -736,6 +906,8 @@ test('Portable export validates receipts, separates uncovered edits and replays 
   const pack = await makeRecordingExport(note, journal, [a.entry, b.entry]);
   const report = await check(pack);
   assert.deepEqual(report.proofs.map(row => row.block.height), [150, 160]);
+  assert.equal(report.journalSHA256, hash(journal).toString('hex'));
+  assert.deepEqual(await validateRecordingExport(pack, read), report);
   assert.equal(report.verifiedEvents, 3);
   assert.equal(report.events, 4);
   const { recording, delays } = replayRecording(report.journal);

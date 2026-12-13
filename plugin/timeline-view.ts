@@ -1,69 +1,80 @@
 import { getLocale, t } from './i18n';
-import { timelineRates, typingSpeedLevel, type TimelineWindow } from './timeline';
+import { type timelineRates, typingSpeedLevel, type TimelineWindow } from './timeline';
 
-export function showTimeline(parent: HTMLElement, windows: TimelineWindow[], duration: (ms: number) => string, review: (sequence: number) => void): HTMLParagraphElement | undefined {
+export function showTimeline(parent: HTMLElement, windows: TimelineWindow[], speedData: ReturnType<typeof timelineRates>,
+  duration: (ms: number) => string, review: (sequence: number) => void): HTMLParagraphElement | undefined {
   if (!windows.length) return;
   const locale = getLocale();
   const number = new Intl.NumberFormat(locale, { maximumFractionDigits: 0 });
   const date = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium' });
-  const { rates, samples } = timelineRates(windows);
+  const { rates, samples, median } = speedData;
   const total = windows[windows.length - 1].last.elapsed;
   const x = (elapsed: number) => 4 + 992 * (elapsed / (total || 1));
-  const y = (value: number, max: number, min = 0) => 96 - 92 * ((value - min) / (max - min));
+  const y = (value: number, max: number, min = 0) => max === min ? 50 : 96 - 92 * ((value - min) / (max - min));
   const figure = parent.createEl('section', { cls: 'human-proof-timeline', attr: { 'aria-label': t('timelineTitle') } });
-  figure.createEl('h3', { text: t('timelineTitle') });
   const plot = (title: string, kind: string, min: number, max: number, path: string) => {
-    figure.createEl('h4', { text: title });
+    figure.createEl('h3', { text: title });
     const row = figure.createDiv({ cls: ['human-proof-timeline-plot', kind] });
     const scale = row.createDiv({ cls: 'human-proof-timeline-scale', attr: { 'aria-hidden': 'true' } });
-    scale.createSpan({ text: number.format(max) });
-    scale.createSpan({ text: number.format(min) });
-    const svg = row.createSvg('svg', { attr: { viewBox: '0 0 1000 100', preserveAspectRatio: 'none', 'aria-hidden': 'true' } });
+    if (kind === 'human-proof-timeline-length') {
+      if (max === min) {
+        scale.addClass('is-constant');
+        scale.createSpan({ text: number.format(max) });
+      } else {
+        scale.createSpan({ text: t('timelineScaleMax', { count: number.format(max) }) });
+        scale.createSpan({ text: t('timelineScaleMin', { count: number.format(min) }) });
+      }
+    } else {
+      scale.createSpan({ text: number.format(max) });
+      scale.createSpan({ text: number.format(min) });
+    }
+    const frame = row.createDiv({ cls: 'human-proof-timeline-frame', attr: { role: 'slider', tabindex: '0',
+      'aria-label': title, 'aria-valuemin': '0', 'aria-valuemax': String(positions.length - 1) } });
+    const svg = frame.createSvg('svg', { attr: { viewBox: '0 0 1000 100', preserveAspectRatio: 'none', 'aria-hidden': 'true' } });
     svg.createSvg('path', { cls: 'human-proof-timeline-grid', attr: { d: 'M4 4H996 M4 96H996' } });
     svg.createSvg('path', { cls: 'human-proof-timeline-data', attr: { d: path } });
     const guide = svg.createSvg('line', { cls: 'human-proof-timeline-guide', attr: { y1: 4, y2: 96 } });
     const dot = svg.createSvg('ellipse', { cls: 'human-proof-timeline-dot', attr: { rx: 4, ry: 3 } });
-    return { svg, guide, dot, min, max };
+    return { frame, svg, guide, dot, min, max };
   };
 
-  const signsMax = Math.max(1, ...windows.map(window => window.high.characters));
-  const signsMin = Math.min(signsMax - 1, ...windows.map(window => window.low.characters));
+  const signsMax = Math.max(...windows.map(window => window.high.characters));
+  const signsMin = Math.min(...windows.map(window => window.low.characters));
   const positions: { point: TimelineWindow['last']; rate: number | null }[] = [];
   let signsPath = '';
   for (const [index, window] of windows.entries()) {
     const { first, low, high, last } = window;
-    const points = [...new Set([first, low, high, last])].sort((a, b) => a.elapsed - b.elapsed || a.sequence - b.sequence);
+    const points = [...new Set([first, low, high, window.firstTimed, window.lastTimed, last].filter(point => point !== undefined))]
+      .sort((a, b) => a.elapsed - b.elapsed || a.sequence - b.sequence);
     for (const point of points) {
-      positions.push({ point, rate: rates[index] });
+      positions.push({ point, rate: point.typingSince === undefined ? null : rates[index] });
       const position = x(point.elapsed), level = y(point.characters, signsMax, signsMin);
       signsPath += signsPath ? `H${position}V${level}` : `M${position} ${level}h0`;
     }
   }
   const signs = plot(t('timelineCharacters'), 'human-proof-timeline-length', signsMin, signsMax, signsPath);
 
-  const measuredRates = samples.sort((a, b) => a - b);
-  const count = measuredRates.length;
-  const rateMax = Math.max(1, Math.ceil(measuredRates[count - 1] ?? 0));
-  let prior = 0;
-  const ratePath = windows.map((window, index) => {
-    const start = x(window.cutAt ?? prior), end = x(window.last.elapsed);
-    prior = window.last.elapsed;
-    const measured = rates[index];
-    if (measured === null) return '';
-    const level = y(measured, rateMax);
-    return window.cutAt === undefined && index > 0 && rates[index - 1] !== null ? `V${level}H${end}` : `M${start} ${level}H${end}`;
+  const maximum = Math.max(0, ...samples);
+  const rateMax = Math.max(1, Math.ceil(maximum));
+  const ratePath = positions.map(({ point, rate }, index) => {
+    if (rate === null || point.typingSince === undefined) return '';
+    const previous = positions[index - 1];
+    const start = x(Math.max(point.typingSince, previous?.point.elapsed ?? 0));
+    const end = x(point.elapsed), level = y(rate, rateMax);
+    return previous?.point.typingSince === point.typingSince && previous.rate !== null
+      ? `V${level}H${end}` : `M${start} ${level}H${end}`;
   }).join('');
-  const speed = count ? plot(t('timelineSpeed'), 'human-proof-timeline-speed', 0, rateMax, ratePath) : null;
+  const speed = median !== null ? plot(t('timelineSpeed'), 'human-proof-timeline-speed', 0, rateMax, ratePath) : null;
   const axis = figure.createDiv({ cls: 'human-proof-timeline-time' });
   axis.createSpan({ text: duration(0) });
   axis.createSpan({ text: t('timelineAxis') });
   axis.createSpan({ text: duration(total) });
+  const readout = figure.createEl('p', { cls: 'human-proof-timeline-readout' });
   let typingLevelLabel: HTMLParagraphElement | undefined;
-  if (speed) {
-    const median = (measuredRates[Math.floor((count - 1) / 2)] + measuredRates[Math.floor(count / 2)]) / 2;
+  if (speed && median !== null) {
     const references = [
-      ['max', 'timelineMaximum', measuredRates[count - 1]],
-      ['mean', 'timelineMean', measuredRates.reduce((sum, value) => sum + value, 0) / count],
+      ['max', 'timelineMaximum', maximum],
+      ['mean', 'timelineMean', samples.reduce((sum, value) => sum + value, 0) / samples.length],
       ['median', 'timelineMedian', median]
     ] as const;
     const legend = figure.createDiv({ cls: 'human-proof-timeline-legend' });
@@ -79,13 +90,14 @@ export function showTimeline(parent: HTMLElement, windows: TimelineWindow[], dur
     }) });
   }
   figure.createEl('p', { cls: 'human-proof-timeline-caption', text: t('timelineHelp') });
-  const slider = figure.createEl('input', { type: 'range', attr: { min: '0', max: String(positions.length - 1), 'aria-label': t('timelinePosition') } });
-  slider.disabled = positions.length === 1;
-  const readout = figure.createEl('output');
   const replay = figure.createEl('button', { text: t('reviewInReplay'), attr: { type: 'button' } });
-  replay.addEventListener('click', () => review(positions[slider.valueAsNumber].point.sequence));
+  const plots = speed ? [signs, speed] : [signs];
+  let selected = positions.length - 1;
+  let displayed = -1;
+  replay.addEventListener('click', () => review(positions[selected].point.sequence));
   const select = (index: number) => {
-    slider.value = String(index);
+    if (displayed === index) return;
+    displayed = index;
     const { point, rate: measured } = positions[index];
     const position = x(point.elapsed);
     for (const [plot, value] of [[signs, point.characters], [speed, measured]] as const) {
@@ -100,21 +112,54 @@ export function showTimeline(parent: HTMLElement, windows: TimelineWindow[], dur
     const summary = measured === null ? t('timelineReading', reading)
       : t('timelineReadingWithSpeed', { ...reading, rate: number.format(measured) });
     readout.setText(summary);
-    slider.setAttribute('aria-valuetext', summary);
+    for (const { frame } of plots) {
+      frame.setAttribute('aria-valuenow', String(index));
+      frame.setAttribute('aria-valuetext', summary);
+    }
   };
-  slider.addEventListener('input', () => select(slider.valueAsNumber));
-  for (const { svg } of speed ? [signs, speed] : [signs]) {
-    svg.addEventListener('click', event => {
+  for (const { frame, svg } of plots) {
+    const inspect = (event: PointerEvent) => {
       const bounds = svg.getBoundingClientRect();
+      if (!bounds.width) return;
       const position = (event.clientX - bounds.left) * 1000 / bounds.width;
-      let nearest = 0, distance = Infinity;
-      positions.forEach(({ point }, index) => {
-        const candidate = Math.abs(x(point.elapsed) - position);
-        if (candidate <= distance) { nearest = index; distance = candidate; }
-      });
+      let low = 0, high = positions.length;
+      while (low < high) {
+        const mid = Math.floor((low + high) / 2);
+        if (x(positions[mid].point.elapsed) <= position) low = mid + 1;
+        else high = mid;
+      }
+      const left = Math.max(0, low - 1), right = Math.min(low, positions.length - 1);
+      const nearest = position - x(positions[left].point.elapsed) < x(positions[right].point.elapsed) - position ? left : right;
       select(nearest);
+    };
+    const leave = () => select(selected);
+    frame.addEventListener('pointermove', inspect);
+    frame.addEventListener('pointerdown', event => {
+      if (event.button !== 0) return;
+      frame.setPointerCapture(event.pointerId);
+      inspect(event);
     });
+    frame.addEventListener('pointerup', event => {
+      if (event.button !== 0) return;
+      inspect(event);
+      selected = displayed;
+    });
+    frame.addEventListener('pointercancel', leave);
+    frame.addEventListener('pointerleave', leave);
+    frame.addEventListener('keydown', event => {
+      switch (event.key) {
+        case 'ArrowLeft': case 'ArrowDown': selected = Math.max(0, selected - 1); break;
+        case 'ArrowRight': case 'ArrowUp': selected = Math.min(positions.length - 1, selected + 1); break;
+        case 'Home': selected = 0; break;
+        case 'End': selected = positions.length - 1; break;
+        case 'Enter': review(positions[selected].point.sequence); break;
+        default: return;
+      }
+      event.preventDefault();
+      select(selected);
+    });
+    frame.addEventListener('blur', leave);
   }
-  select(positions.length - 1);
+  select(selected);
   return typingLevelLabel;
 }
