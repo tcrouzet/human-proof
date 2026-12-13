@@ -64,6 +64,8 @@ Le Worker parcourt les opérations du journal en sens inverse et mémorise des p
 
 ## Analyse locale
 
+Les décomptes de signes excluent les adresses URL, y compris les caractères Unicode, paramètres et fragments qui en font partie. Un collage composé uniquement d’une adresse ne compte pas comme un apport de texte. Dans un collage mixte, le texte autour de l’adresse reste compté. Cette règle vaut pour la longueur du document, la cadence, les volumes ajoutés ou effacés et les pourcentages d’origine. Les positions et les temps du journal restent ceux du texte intégral.
+
 « Human Proof → Analyse » ouvre un panneau Obsidian adjacent, défilable et fermable par sa croix native, sans modale bloquant la fenêtre. Le panneau charge le journal courant après enregistrement des modifications en attente, puis effectue le calcul dans un Worker dédié, créé uniquement pour cette demande et terminé après le résultat ou à la fermeture du bilan. Aucun calcul d’analyse ne se déroule pendant la navigation ou la frappe.
 
 Le bilan distingue la durée calendaire entre les dates extrêmes, la somme des délais enregistrés dans chaque séquence, les intervalles hors capture et les longues pauses. Le temps actif estimé est la somme des délais inférieurs ou égaux au seuil des pauses, fixé à 5 secondes par défaut. Le temps de saisie estimé ne retient que les délais strictement positifs entre deux événements de saisie directe consécutifs, inférieurs ou égaux au seuil. Ni l’attention, ni le temps de réflexion, ni la durée physique d’appui sur les touches ne sont mesurés.

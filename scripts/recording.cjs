@@ -936,3 +936,55 @@ test('Portable export validates receipts, separates uncovered edits and replays 
   const truncated = journal.trimEnd();
   await assert.rejects(check({ ...pack, journal: truncated, journalSHA256: hash(truncated).toString('hex') }));
 });
+
+test('A pasted web address has zero writing volume, including edits and cuts inside it', () => {
+  const url = 'https://exemple.fr/' + 'a'.repeat(250) + '?q=😀';
+  const base = 'Une source : ';
+  const mixed = 'Voir (' + url + '), puis lire.';
+  const outside = 'Voir (), puis lire.';
+  const start = base.length + mixed.indexOf(url);
+  const end = start + url.length;
+  const rows = [[2, 0, base, 1], ['p', 100, [[base.length, '', mixed]]],
+    ['e', 100, [[end - 2, '😀', '🙂']], 'insertReplacementText'], ['c', 10, [[start, end]]],
+    ['x', 10, [[start, url.replace('😀', '🙂'), '']]], ['p', 10, [[start, '', url]]]];
+  const journal = encodeRows(rows);
+  const stats = analyzeWriting(journal, 5000);
+  assert.equal(stats.finalCharacters, base.length + outside.length);
+  assert.equal(stats.timeline.at(-1).last.characters, stats.finalCharacters);
+  assert.equal(stats.insertedCharacters, outside.length);
+  assert.equal(stats.deletedCharacters, 0);
+  assert.equal(stats.pastes, 1);
+  assert.equal(stats.pastedCharacters, outside.length);
+  assert.equal(stats.largestPasteCharacters, outside.length);
+  assert.equal(stats.largeInsertions, 0);
+  assert.equal(stats.shortInsertions, 1);
+  assert.equal(stats.cuts + stats.copies + stats.externalEdits, 0);
+  assert.equal(stats.remainingOrigins.paste, outside.length);
+  assert.equal(stats.remainingExternalReplacements, 0);
+  assert.equal(stats.pastedTextChanged, false);
+  assert.equal(reconstructJournal(journal).text, base + mixed);
+});
+
+test('URL typing across flushes, imported Markdown links, and edits crossing URL boundaries', () => {
+  const url = 'https://exemple.xyz/a_(b)?x=1#c';
+  const initial = '[Titre](' + url + ') ';
+  const typed = '😀 www.exemple.fr/page oui';
+  let pos = initial.length;
+  const rows = [[2, 0, initial, 1]];
+  for (const point of typed) {
+    rows.push(['+', 100, pos, point]);
+    pos += point.length;
+  }
+  const stats = analyzeWriting(rows.map(row => JSON.stringify(row) + '\n').join(''), 5000);
+  assert.equal(stats.initialCharacters, '[Titre]() '.length);
+  assert.equal(stats.typedCharacters, [...'😀  oui'].length);
+  assert.equal(stats.typingSamples, 4);
+  assert.equal(stats.timeline.at(-1).last.sequence, [...typed].length);
+  assert.equal(stats.finalCharacters, stats.initialCharacters + stats.typedCharacters);
+  assert.equal(stats.remainingOrigins.typing, stats.typedCharacters);
+  const more = analyzeWriting(encodeRows([[2, 0, 'abc', 1], ['p', 0, [[0, '', 'https://']]],
+    ['p', 0, [[11, '', ' fiche.md.']]], ['e', 0, [[0, 'https://', ''], [12, 'fiche', 'note']]],
+    ['=', 200, 'fin https://exemple.org/p', 1]]), 5000);
+  assert.equal(more.timeline.at(-1).last.characters, more.finalCharacters);
+  assert.equal(more.finalCharacters, 'fin '.length);
+});

@@ -50,7 +50,7 @@ export function encodeRows(rows: JournalRow[]): string {
   return grouped.map(row => JSON.stringify(row) + '\n').join('');
 }
 
-export function reconstructJournal(source: string, visit?: (row: JournalRow, before: Text, events: number) => void): { text: string; events: number; incompleteTail: boolean } {
+export function reconstructJournal(source: string, visit?: (row: JournalRow, before: Text, events: number, after: Text) => void): { text: string; events: number; incompleteTail: boolean } {
   const lines = source.split('\n');
   const incompleteTail = !!lines.pop();
   let text = Text.empty, events = 0;
@@ -102,7 +102,7 @@ export function reconstructJournal(source: string, visit?: (row: JournalRow, bef
       }
     }
     events++;
-    visit?.(row as JournalRow, before, events);
+    visit?.(row as JournalRow, before, events, text);
   }
   if (!events) throw new Error(t('missingInitialState'));
   return { text: text.toString(), events, incompleteTail };
