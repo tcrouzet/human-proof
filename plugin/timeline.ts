@@ -15,6 +15,15 @@ export interface TimelineWindow {
   cutAt?: number;
 }
 
+export function typingSpeedLevel(wordsPerMinute: number) {
+  if (wordsPerMinute < 25) return 'typingLevelBeginner';
+  if (wordsPerMinute < 40) return 'typingLevelBelowAverage';
+  if (wordsPerMinute < 60) return 'typingLevelAverage';
+  if (wordsPerMinute < 80) return 'typingLevelAboveAverage';
+  if (wordsPerMinute < 100) return 'typingLevelFast';
+  return 'typingLevelExpert';
+}
+
 export function timelineRates(windows: readonly TimelineWindow[]): { rates: (number | null)[]; samples: number[] } {
   const groups: { end: number; typed: number; duration: number }[] = [];
   let typed = 0, duration = 0;

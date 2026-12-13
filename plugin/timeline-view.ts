@@ -1,7 +1,7 @@
 import { getLocale, t } from './i18n';
-import { timelineRates, type TimelineWindow } from './timeline';
+import { timelineRates, typingSpeedLevel, type TimelineWindow } from './timeline';
 
-export function showTimeline(parent: HTMLElement, windows: TimelineWindow[], duration: (ms: number) => string, review: (sequence: number) => void): void {
+export function showTimeline(parent: HTMLElement, windows: TimelineWindow[], duration: (ms: number) => string, review: (sequence: number) => void): HTMLParagraphElement | undefined {
   if (!windows.length) return;
   const locale = getLocale();
   const number = new Intl.NumberFormat(locale, { maximumFractionDigits: 0 });
@@ -58,11 +58,13 @@ export function showTimeline(parent: HTMLElement, windows: TimelineWindow[], dur
   axis.createSpan({ text: duration(0) });
   axis.createSpan({ text: t('timelineAxis') });
   axis.createSpan({ text: duration(total) });
+  let typingLevelLabel: HTMLParagraphElement | undefined;
   if (speed) {
+    const median = (measuredRates[Math.floor((count - 1) / 2)] + measuredRates[Math.floor(count / 2)]) / 2;
     const references = [
       ['max', 'timelineMaximum', measuredRates[count - 1]],
       ['mean', 'timelineMean', measuredRates.reduce((sum, value) => sum + value, 0) / count],
-      ['median', 'timelineMedian', (measuredRates[Math.floor((count - 1) / 2)] + measuredRates[Math.floor(count / 2)]) / 2]
+      ['median', 'timelineMedian', median]
     ] as const;
     const legend = figure.createDiv({ cls: 'human-proof-timeline-legend' });
     for (const [kind, label, value] of references) {
@@ -71,6 +73,10 @@ export function showTimeline(parent: HTMLElement, windows: TimelineWindow[], dur
       speed.svg.createSvg('path', { attr: { class: cls.join(' '), d: `M4 ${level}H996` } });
       legend.createSpan({ cls, text: t(label, { rate: number.format(value) }) });
     }
+    const wordsPerMinute = median / 5;
+    typingLevelLabel = figure.createEl('p', { text: t('timelineTypingLevel', {
+      rate: wordsPerMinute.toLocaleString(locale, { maximumFractionDigits: 1 }), level: t(typingSpeedLevel(wordsPerMinute))
+    }) });
   }
   figure.createEl('p', { cls: 'human-proof-timeline-caption', text: t('timelineHelp') });
   const slider = figure.createEl('input', { type: 'range', attr: { min: '0', max: String(positions.length - 1), 'aria-label': t('timelinePosition') } });
@@ -110,4 +116,5 @@ export function showTimeline(parent: HTMLElement, windows: TimelineWindow[], dur
     });
   }
   select(positions.length - 1);
+  return typingLevelLabel;
 }

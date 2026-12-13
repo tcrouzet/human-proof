@@ -47,9 +47,9 @@ sequenceDiagram
 
 ## Partager un enregistrement et le vérifier
 
-Dans le menu de la note, choisis **Human Proof → Exporter l’enregistrement**. Human Proof enregistre un fichier `.humanproof` dans le dossier des pièces jointes du coffre et affiche son chemin. Transmets ce fichier au lecteur. Il contient aussi les phrases effacées et les chemins de notes inscrits dans les manifestes.
+Dans le menu de la note, choisis **Human Proof → Exporter l’enregistrement**, puis **Enregistrer sous…**. Sur ordinateur, choisis le nom et le dossier du fichier `.humanproof`, y compris en dehors du coffre. Sur mobile, choisis une destination dans la feuille de partage du système lorsqu’elle est disponible. Transmets ce fichier au lecteur. Il contient aussi les phrases effacées et les chemins de notes inscrits dans les manifestes.
 
-Dans son propre coffre, le lecteur ouvre la palette de commandes, choisit **Human Proof : Vérifier un enregistrement** et sélectionne le fichier reçu. Human Proof reconstruit le journal, contrôle les manifestes et leurs reçus, puis ouvre l’analyse avec un bouton **Replay**. Le lecteur peut explorer le texte sans créer de note ni activer de suivi.
+Dans son propre coffre, le lecteur fait un clic droit dans l’éditeur ou sur un élément de l’explorateur, choisit **Human Proof → Vérifier une preuve** et sélectionne le fichier `.humanproof` reçu. Sans note ouverte, il peut utiliser le bouclier du ruban ou la palette de commandes. Human Proof affiche les résultats de vérification du journal et des horodatages, puis l’analyse du processus d’écriture. Le bouton **Replay** permet de rejouer le journal reçu, même si la note d’origine est absente du coffre.
 
 En tête de l’analyse, chaque jalon indique jusqu’à quelle entrée il porte. La vérification des blocs Bitcoin nécessite Internet. Les entrées postérieures au dernier jalon vérifié restent visibles dans Replay et sont comptées séparément. Si un reçu était encore en attente au moment du partage, l’auteur peut refaire l’export après confirmation. Une empreinte incluse dans un fichier sans jalon permet de repérer une corruption accidentelle. Seul un horodatage vérifié apporte un repère extérieur au fichier.
 

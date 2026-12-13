@@ -1,4 +1,4 @@
-import { FuzzySuggestModal, Modal, type App, type TFile } from 'obsidian';
+import { FuzzySuggestModal, Modal, Platform, type App, type TFile } from 'obsidian';
 import { getLocale, t } from './i18n';
 import type { CheckedRecording } from './recording-export';
 import workerSource from './export-worker.ts?worker';
@@ -13,20 +13,41 @@ export class RecordedNotePicker extends FuzzySuggestModal<TFile> {
   onChooseItem(file: TFile): void { this.select(file); }
 }
 
-export function offerExport(app: App, save: () => Promise<void>): void {
+export function offerExport(app: App, filename: string, prepare: () => Promise<string>): void {
   const dialog = new Modal(app);
   dialog.setTitle(t('exportRecording'));
   dialog.contentEl.createEl('p', { text: t('exportContents') });
-  const button = dialog.contentEl.createEl('button', { text: t('exportRecording'), cls: 'mod-cta' });
+  const button = dialog.contentEl.createEl('button', { text: t('saveExportAs'), cls: 'mod-cta' });
+  button.disabled = true;
   const status = dialog.contentEl.createDiv({ attr: { role: 'status' } });
-  button.onclick = () => {
-    button.disabled = true;
-    void save().then(() => dialog.close()).catch(error => {
-      button.disabled = false;
-      status.setText(error instanceof Error ? error.message : String(error));
-    });
-  };
+  status.setText(t('preparingExport'));
   dialog.open();
+  void prepare().then(contents => {
+    if (!button.isConnected) return;
+    const file = new File([contents], filename, { type: 'application/octet-stream' });
+    const win = button.win;
+    if (!Platform.isDesktopApp && !win.navigator.canShare?.({ files: [file] })) {
+      status.setText(t('exportSaveUnavailable'));
+      return;
+    }
+    status.empty();
+    button.disabled = false;
+    button.onclick = () => {
+      if (Platform.isDesktopApp) {
+        const url = URL.createObjectURL(file);
+        const link = dialog.contentEl.createEl('a', { href: url, attr: { download: filename } });
+        link.click();
+        win.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        dialog.close();
+        return;
+      }
+      button.disabled = true;
+      void win.navigator.share({ files: [file] }).then(() => dialog.close()).catch(error => {
+        button.disabled = false;
+        if (error?.name !== 'AbortError') status.setText(String(error));
+      });
+    };
+  }).catch(error => status.setText(error instanceof Error ? error.message : String(error)));
 }
 
 export class ValidateRecordingDialog extends Modal {

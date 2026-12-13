@@ -101,22 +101,26 @@ export default class HumanProofPlugin extends Plugin {
     this.registerView(checkpointViewType, leaf => new CheckpointView(leaf, checkpoints, file => sender.send(file),
       (note, id) => verifier.issue(note, id), () => this.timestampMode === 'manual'));
     const exportNote = (file: TFile) => {
-      offerExport(this.app, async () => {
+      offerExport(this.app, file.basename + '.humanproof', async () => {
         const bundle = await durable(() => checkpoints.exportRecording(file.path));
-        const destination = await this.app.fileManager.getAvailablePathForAttachment(file.basename + '.humanproof', file.path);
-        await this.app.vault.create(destination, JSON.stringify(bundle));
-        new Notice(t('exportSaved', { path: destination }));
+        return JSON.stringify(bundle);
       });
     };
+    const verifyProof = () => {
+      new ValidateRecordingDialog(this.app, async recording => {
+        const path = importedPrefix + crypto.randomUUID() + '/' + recording.note.split('/').pop();
+        this.imported = { path, recording };
+        await panel.open(analysisViewType, path);
+      }).open();
+    };
     const humanProofMenu = (menu: Menu, file: TAbstractFile | null, explorer = false) => {
-      if (!file) return;
       const note = file instanceof TFile && file.extension.toLowerCase() === 'md';
       const folder = file instanceof TFolder && !file.isRoot();
       const canChangeTracking = explorer && (note || folder) && this.canTrackPath(file.path);
-      if (!note && !canChangeTracking) return;
       menu.addItem(item => {
         item.setTitle('Human Proof').setIcon('human-proof');
         const submenu = (item as typeof item & { setSubmenu(): Menu }).setSubmenu();
+        submenu.addItem(action => action.setTitle(t('validateRecording')).setIcon('shield-check').onClick(verifyProof));
         if (canChangeTracking) {
           const excluded = excludesPath(this.exclusions, file.path);
           const blockedByFolder = excludedByFolder(this.trackingRules, file.path);
@@ -153,14 +157,10 @@ export default class HumanProofPlugin extends Plugin {
       });
     };
     this.registerEvent(this.app.workspace.on('file-menu', (menu, file, source) => humanProofMenu(menu, file, source === 'file-explorer-context-menu')));
+    this.registerEvent(this.app.workspace.on('files-menu', menu => humanProofMenu(menu, null)));
     this.registerEvent(this.app.workspace.on('editor-menu', (menu, _editor, info) => humanProofMenu(menu, info.file)));
-    this.addCommand({ id: 'validate-recording', name: t('validateRecording'), callback: () => {
-      new ValidateRecordingDialog(this.app, async recording => {
-        const path = importedPrefix + crypto.randomUUID() + '/' + recording.note.split('/').pop();
-        this.imported = { path, recording };
-        await panel.open(analysisViewType, path);
-      }).open();
-    } });
+    this.addCommand({ id: 'validate-recording', name: t('validateRecording'), callback: verifyProof });
+    this.addRibbonIcon('shield-check', t('validateRecording'), verifyProof);
     this.addCommand({ id: 'list-checkpoints', name: t('checkpoints'), callback: () => {
       void panel.open(checkpointViewType, '').catch(error => new Notice(String(error)));
     } });

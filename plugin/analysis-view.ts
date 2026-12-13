@@ -122,7 +122,7 @@ export class AnalysisView extends ItemView {
     this.report.createEl('p', { text: t('dateRange', { start: new Date(stats.firstTime).toLocaleString(getLocale()), end: new Date(stats.lastTime).toLocaleString(getLocale()) }) });
     this.report.createEl('p', { text: t('interpretationScope') });
     if (stats.legacyTypingEdits) this.report.createEl('p', { text: t('legacyTypingNote') });
-    showTimeline(this.report, stats.timeline, duration, review);
+    const typingLevelLabel = showTimeline(this.report, stats.timeline, duration, review);
     this.report.createEl('h3', { text: t('processReading') });
     const findings = this.report.createEl('ul');
     for (const finding of interpretWriting(stats)) {
@@ -218,6 +218,15 @@ export class AnalysisView extends ItemView {
     details.createEl('h3', { text: t('footnotes') });
     const footnotes = details.createEl('ol');
     for (const note of notes) footnotes.createEl('li', { text: note });
+    if (typingLevelLabel) {
+      typingLevelLabel.createEl('sup', { text: ' [' + (notes.length + 1) + ']' });
+      const note = footnotes.createEl('li', { text: t('typingLevelNote') + ' ' });
+      note.createEl('a', { text: 'The Typing Cat', href: 'https://thetypingcat.com/fr/test-de-frappe/1m',
+        attr: { target: '_blank', rel: 'noopener noreferrer' } });
+      note.appendText(' · ');
+      note.createEl('a', { text: 'Dhakal et al. (2018), Observations on Typing from 136 Million Keystrokes',
+        href: 'https://doi.org/10.1145/3173574.3174220', attr: { target: '_blank', rel: 'noopener noreferrer' } });
+    }
   }
 
   private stop(): void {
