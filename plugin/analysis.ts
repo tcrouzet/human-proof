@@ -1,8 +1,8 @@
 import { t, getLocale, type MessageKey } from './i18n';
-import { automaticQuote, journalInput, type Change } from './journal';
+import { automaticQuote, frenchSpacing, journalInput, type Change } from './journal';
 import { Text } from '@codemirror/state';
 import { AddressMask, characters, readWritingJournal, withoutAddresses } from './analysis-urls';
-import { compareTextChanges } from './replay/doomed';
+import { compareTextChanges, DOOMED_LIMITS } from './replay/doomed';
 import { Distribution, type DistributionSummary } from './statistics';
 import { WritingTimeline, type TimelineWindow } from './timeline';
 
@@ -64,11 +64,17 @@ export interface WritingAnalysis {
   externalEdits: number;
   externalInserted: number;
   externalDeleted: number;
+  corrections: { count: number; inserted: number; deleted: number; firstSequence: number | null };
+  toolboxCorrections: { count: number; inserted: number; deleted: number };
+  unfocusedEdits: number;
+  firstUnfocusedSequence: number | null;
+  replacementExamples: { before: string; after: string; sequence: number; resumed: boolean }[];
   remainingExternalReplacements: number | null;
   firstExternalSequence: number | null;
   replacementInputs: number;
   legacyTypingEdits: number;
   importedStates: number;
+  snapshotChanges: { compared: number; inserted: number; deleted: number };
   clockRegressions: number;
   incompleteTail: boolean;
   pauseThresholdMs: number;
@@ -84,6 +90,8 @@ export interface WritingAnalysis {
   shortInsertions: number;
   largeInsertions: number;
   largestUnattributedInsertion: number;
+  largestPasteSequence: number;
+  largestPasteDeleted: boolean;
   typingIntervals: DistributionSummary | null;
   burstLengths: DistributionSummary | null;
   burstDurations: DistributionSummary | null;
@@ -111,13 +119,28 @@ export function analyzeWriting(source: string, pauseThresholdMs: number): Writin
     intervalDeviationMs: null, intervalVariation: null, bursts: 0, longestBurstCharacters: 0,
     replacements: 0, interiorEdits: 0, pastes: 0, pastedCharacters: 0, largestPasteCharacters: 0,
     pasteShare: null, cuts: 0, copies: 0, undo: 0, redo: 0, compositions: 0, unknownEdits: 0, externalEdits: 0, replacementInputs: 0, legacyTypingEdits: 0,
-    externalInserted: 0, externalDeleted: 0, remainingExternalReplacements: null, firstExternalSequence: null,
-    importedStates: 0, clockRegressions: 0, incompleteTail: false, pauseThresholdMs,
+    externalInserted: 0, externalDeleted: 0, corrections: { count: 0, inserted: 0, deleted: 0, firstSequence: null },
+    toolboxCorrections: { count: 0, inserted: 0, deleted: 0 }, unfocusedEdits: 0, firstUnfocusedSequence: null, replacementExamples: [],
+    remainingExternalReplacements: null, firstExternalSequence: null,
+    importedStates: 0, snapshotChanges: { compared: 0, inserted: 0, deleted: 0 }, clockRegressions: 0, incompleteTail: false, pauseThresholdMs,
     endAdditions: 0, revisions: 0, revisionsAfterPause: 0, phaseCount: 0, phases: [],
     remainingOrigins: null, pastedTextChanged: false, internalMoves: 0, internalCopies: 0,
-    shortInsertions: 0, largeInsertions: 0, largestUnattributedInsertion: 0,
+    shortInsertions: 0, largeInsertions: 0, largestUnattributedInsertion: 0, largestPasteSequence: 0, largestPasteDeleted: false,
     typingIntervals: null, burstLengths: null, burstDurations: null, pauseDurations: null,
     draftToRevision: 0, revisionToDraft: 0, backwardReturns: 0, largestReturn: null, timeline: timeline.windows
+  };
+  let pasteRange: { from: number; to: number } | undefined;
+  // Only an observed deletion covering the intact passage establishes its removal.
+  const followPaste = (from: number, removed: number, inserted: number, deletion = false) => {
+    if (!pasteRange || (!removed && !inserted)) return;
+    const to = from + removed;
+    if (to <= pasteRange.from) {
+      pasteRange.from += inserted - removed;
+      pasteRange.to += inserted - removed;
+    } else if (from < pasteRange.to) {
+      stats.largestPasteDeleted = deletion && from <= pasteRange.from && to >= pasteRange.to;
+      pasteRange = undefined;
+    }
   };
   let origins: OriginPart[] | null = [];
   let clipboard: { text: string; parts: OriginPart[] | null; cut: boolean } | undefined;
@@ -170,19 +193,38 @@ export function analyzeWriting(source: string, pauseThresholdMs: number): Writin
     }
     return { text, parts, cut };
   };
-  const importSnapshot = (before: string, after: string) => {
-    if (origins === null || before === after) return;
+  const importSnapshot = (before: string, after: string, existingDiff?: ReturnType<typeof compareTextChanges>) => {
+    if (before === after) return;
     originWork += before.length + after.length;
-    if (originWork > originWorkLimit) { origins = null; stats.pastedTextChanged = null; return; }
-    const changes = compareTextChanges(before, after);
+    if (originWork > originWorkLimit) { origins = null; stats.pastedTextChanged = null; }
+    if (origins === null && !pasteRange) return;
+    const splice = (from: number, to: number, units: number) => {
+      followPaste(from, to - from, units);
+      attribute(from, to, units, 'imported');
+    };
+    const changes = existingDiff === undefined ? compareTextChanges(before, after) : existingDiff;
     if (changes) {
-      for (let index = changes.deleted.length - 1; index >= 0; index--) attribute(changes.deleted[index].from, changes.deleted[index].to, 0, 'imported');
-      for (const range of changes.inserted) attribute(range.from, range.from, range.to - range.from, 'imported');
+      for (let index = changes.deleted.length - 1; index >= 0; index--) splice(changes.deleted[index].from, changes.deleted[index].to, 0);
+      for (const range of changes.inserted) splice(range.from, range.from, range.to - range.from);
     } else {
       let prefix = 0, suffix = 0;
       while (prefix < Math.min(before.length, after.length) && before[prefix] === after[prefix]) prefix++;
       while (suffix < Math.min(before.length, after.length) - prefix && before[before.length - suffix - 1] === after[after.length - suffix - 1]) suffix++;
-      attribute(prefix, before.length - suffix, after.length - prefix - suffix, 'imported');
+      splice(prefix, before.length - suffix, after.length - prefix - suffix);
+    }
+  };
+  const recordReplacement = (oldText: string, newText: string, sequence: number, resumed: boolean) => {
+    if (stats.replacementExamples.filter(example => example.resumed === resumed).length >= 3 || oldText === newText) return;
+    let start = 0, oldEnd = oldText.length, newEnd = newText.length;
+    while (start < oldEnd && start < newEnd && oldText[start] === newText[start]) start++;
+    while (oldEnd > start && newEnd > start && oldText[oldEnd - 1] === newText[newEnd - 1]) { oldEnd--; newEnd--; }
+    if (start === oldEnd || start === newEnd || Math.max(oldEnd, newEnd) - start > 80) return;
+    const word = /[\p{L}\p{M}]/u;
+    while (start > 0 && word.test(oldText[start - 1]) && Math.max(oldEnd, newEnd) - start < 80) start--;
+    while (oldEnd < oldText.length && word.test(oldText[oldEnd]) && Math.max(oldEnd, newEnd) - start < 80) { oldEnd++; newEnd++; }
+    const before = oldText.slice(start, oldEnd), after = newText.slice(start, newEnd);
+    if (word.test(before) && word.test(after) && !/[\n\r]/.test(before + after)) {
+      stats.replacementExamples.push({ before, after, sequence, resumed });
     }
   };
   const days = new Set<string>();
@@ -223,12 +265,18 @@ export function analyzeWriting(source: string, pauseThresholdMs: number): Writin
     stats.firstTime = Math.min(stats.firstTime, time);
     stats.lastTime = Math.max(stats.lastTime, time);
   };
-  const tick = (delay: number, typed: number | null, position = -1, insertedUnits = 0) => {
-    measuredDelay = measuredAdded = 0;
+  const advanceClock = (delay: number) => {
     time += delay;
     markTime();
     timeline.advance(delay, delay > pauseThresholdMs);
     stats.recordedMs += delay;
+  };
+  let formattingDelay = 0;
+  const tick = (delay: number, typed: number | null, position = -1, insertedUnits = 0) => {
+    measuredDelay = measuredAdded = 0;
+    advanceClock(delay);
+    delay += formattingDelay;
+    formattingDelay = 0;
     if (delay > pauseThresholdMs) {
       finishPhase();
       followsPause = true;
@@ -291,6 +339,7 @@ export function analyzeWriting(source: string, pauseThresholdMs: number): Writin
   const result = readWritingJournal(source, (row, before, after) => {
     const code = row[0];
     if (code === 2 || code === '@' || code === '=') {
+      formattingDelay = 0;
       keyboardChecked = code === '@' ? row[2] === 1 : row[3] === 1;
       finishPhase();
       finishBurst();
@@ -308,17 +357,31 @@ export function analyzeWriting(source: string, pauseThresholdMs: number): Writin
       previousEnd = -1;
       burst = 0;
       if (code !== '@') {
-        documentCharacters = characters(row[2]) - new AddressMask(after, [{ from: 0, to: after.length }]).hiddenCharacters;
+        const addresses = new AddressMask(after, [{ from: 0, to: after.length }]);
+        documentCharacters = characters(row[2]) - addresses.hiddenCharacters;
         if (code === 2) stats.initialCharacters = documentCharacters;
+        if (code === '=') {
+          stats.importedStates++;
+          const prior = before.toString();
+          let rawDiff: ReturnType<typeof compareTextChanges> | undefined;
+          if (before.length + after.length <= DOOMED_LIMITS.inputUnits) {
+            const oldText = new AddressMask(before, [{ from: 0, to: before.length }]).outside(0, prior);
+            const newText = addresses.outside(0, row[2]);
+            const changes = compareTextChanges(oldText, newText);
+            if (oldText === prior && newText === row[2]) rawDiff = changes;
+            if (changes) {
+              stats.snapshotChanges.compared++;
+              for (const { from, to } of changes.inserted) stats.snapshotChanges.inserted += characters(newText.slice(from, to));
+              for (const { from, to } of changes.deleted) stats.snapshotChanges.deleted += characters(oldText.slice(from, to));
+            }
+            recordReplacement(oldText, newText, replaySequence, true);
+          }
+          if (prior !== row[2]) replaySequence++;
+          importSnapshot(prior, row[2], rawDiff);
+        }
       }
       if (code !== '=') clipboard = undefined;
-      if (code === '=') stats.importedStates++;
       if (code === 2 && origins !== null) origins = row[2].length ? [{ units: row[2].length, kind: 'imported' }] : [];
-      if (code === '=') {
-        const prior = before.toString();
-        if (prior !== row[2]) replaySequence++;
-        importSnapshot(prior, row[2]);
-      }
       timeline.add(time, replaySequence, documentCharacters);
       return;
     }
@@ -331,6 +394,7 @@ export function analyzeWriting(source: string, pauseThresholdMs: number): Writin
       return;
     }
     if (code === '+') {
+      followPaste(row[2], 0, row[3].length);
       const { visible, current, contextDelta } = withoutAddresses(before, after, [[row[2], '', row[3]]]);
       attribute(row[2], row[2], row[3].length, keyboardChecked ? 'typing' : 'other', undefined, visible[0][2].length > 0);
       documentCharacters += contextDelta;
@@ -353,17 +417,41 @@ export function analyzeWriting(source: string, pauseThresholdMs: number): Writin
       }
       return;
     }
+    if (pasteRange) {
+      const deletion = code !== 'x' && code !== 'm' && row[2].every(([, , added]) => !added);
+      for (let i = row[2].length - 1; i >= 0; i--) {
+        const [from, removed, added] = row[2][i];
+        followPaste(from, removed.length, added.length, deletion);
+      }
+    }
     const { visible, contextDelta } = withoutAddresses(before, after, row[2]);
     documentCharacters += contextDelta;
     const counted = visible.filter(([, removed, added]) => removed || added);
     const relevant = row[2].filter((_, i) => visible[i][1] || visible[i][2]);
     // Classify the original edit, excluding URL-only splices in a mixed transaction.
-    const input = relevant.length ? journalInput([code, row[1], relevant, row[3]], keyboardChecked) : undefined;
-    const typing = input === 'typing', external = input === 'external';
-    const contentChanges = input === 'typography' ? [] : counted.filter((_, i) => !external || !automaticQuote(relevant[i][1], relevant[i][2]));
+    const input = relevant.length ? journalInput([code, row[1], relevant, row[3]], keyboardChecked, before) : undefined;
+    if (input === 'lineBreak') {
+      for (let i = row[2].length - 1; i >= 0; i--) {
+        const [from, removed, added] = row[2][i];
+        attribute(from, from + removed.length, added.length, 'other', undefined, false);
+        documentCharacters += characters(visible[i][2]) - characters(visible[i][1]);
+        if (lastEditEnd !== undefined && lastEditEnd > from) {
+          lastEditEnd = Math.max(from, lastEditEnd - removed.length) + added.length;
+        }
+      }
+      advanceClock(row[1]);
+      formattingDelay += row[1];
+      finishBurst();
+      previousTyping = false;
+      timeline.add(time, ++replaySequence, documentCharacters);
+      return;
+    }
+    const typing = input === 'typing', external = input === 'external' || input === 'correction';
+    const isFormatting = ([pos, removed, added]: Change) => automaticQuote(removed, added) || frenchSpacing(before, pos, removed, added);
+    const contentChanges = input === 'typography' ? [] : counted.filter((_, i) => !external || !isFormatting(relevant[i]));
     const { inserted, deleted } = countChanges(counted);
     if (contentChanges.some(([, removed, added]) => removed && added)) stats.replacements++;
-    if (relevant.some(([pos, removed, added]) => input !== 'typography' && !(external && automaticQuote(removed, added)) && !atWritingEnd(pos + removed.length, before))) stats.interiorEdits++;
+    if (relevant.some(change => input !== 'typography' && !(external && isFormatting(change)) && !atWritingEnd(change[0] + change[1].length, before))) stats.interiorEdits++;
     if (code === 'x') clipboard = copied(row[2].map(([position, removed]) => [position, position + removed.length]), before, true);
     const transfer = code === 'p' ? clipboard : code === 'm' ? copied(row[2].filter(([, removed]) => removed.length > 0).map(([position, removed]) => [position, position + removed.length]), before, true) : undefined;
     const insertions = row[2].filter(([, , added]) => added.length > 0);
@@ -386,7 +474,8 @@ export function analyzeWriting(source: string, pauseThresholdMs: number): Writin
         }
         continue;
       }
-      const kind = quote ? 'other' : external && removed && added ? 'externalReplacement' : reused ? 'other' : origin;
+      const formatting = quote || (input === 'typography' || external) && frenchSpacing(before, position, removed, added);
+      const kind = formatting ? 'other' : external && removed && added ? 'externalReplacement' : reused ? 'other' : origin;
       attribute(position, position + removed.length, added.length, kind, reused && added.length > 0 ? transfer.parts : undefined, countPasteChange);
     }
     const singleTyping = typing && counted.length === 1 && inserted > 0;
@@ -408,10 +497,18 @@ export function analyzeWriting(source: string, pauseThresholdMs: number): Writin
     const endAddition = !external && inserted > 0 && deleted === 0 && relevant.every(([position]) => atWritingEnd(position, before));
     edited(external ? 'external' : reused ? moved ? 'move' : 'reuse' : code === 'p' ? 'paste' : revision ? 'revision' : endAddition ? 'draft' : 'other', inserted, deleted, revision, endAddition);
     if (code === 'p' && inserted > 0) { stats.pastes++; stats.pastedCharacters += inserted; stats.largestPasteCharacters = Math.max(stats.largestPasteCharacters, inserted); }
-    if (code === 'p' && !reused) for (const [, , added] of counted) {
-      if (!added) continue;
-      const count = characters(added);
-      stats.largestUnattributedInsertion = Math.max(stats.largestUnattributedInsertion, count);
+    let pasteOffset = 0;
+    if (code === 'p' && !reused) for (const [i, [position, removed, added]] of row[2].entries()) {
+      const from = position + pasteOffset;
+      pasteOffset += added.length - removed.length;
+      const count = characters(visible[i][2]);
+      if (!count) continue;
+      if (count > stats.largestUnattributedInsertion) {
+        stats.largestUnattributedInsertion = count;
+        stats.largestPasteSequence = replaySequence;
+        stats.largestPasteDeleted = false;
+        pasteRange = count >= SHORT_FRAGMENT_LIMIT ? { from, to: from + added.length } : undefined;
+      }
       if (count < SHORT_FRAGMENT_LIMIT) stats.shortInsertions++;
       else stats.largeInsertions++;
     }
@@ -423,9 +520,31 @@ export function analyzeWriting(source: string, pauseThresholdMs: number): Writin
     if (external) {
       if (code === 'e' && row[3] === 'insertReplacementText') stats.replacementInputs++;
       stats.externalEdits++;
+      let addedCount = 0, removedCount = 0;
       for (const [, removed, added] of contentChanges) {
-        stats.externalInserted += characters(added);
-        stats.externalDeleted += characters(removed);
+        addedCount += characters(added);
+        removedCount += characters(removed);
+      }
+      stats.externalInserted += addedCount;
+      stats.externalDeleted += removedCount;
+      if (input === 'correction') {
+        stats.corrections.count++;
+        stats.corrections.inserted += addedCount;
+        stats.corrections.deleted += removedCount;
+        if (row[3] === 'input.toolbox-correction') {
+          stats.toolboxCorrections.count++;
+          stats.toolboxCorrections.inserted += addedCount;
+          stats.toolboxCorrections.deleted += removedCount;
+        }
+        stats.corrections.firstSequence ??= replaySequence;
+      } else {
+        if (row[3] === 'external.unfocused') {
+          stats.unfocusedEdits++;
+          stats.firstUnfocusedSequence ??= replaySequence;
+        }
+        for (const [, removed, added] of contentChanges) {
+          if (removed && added) recordReplacement(removed, added, replaySequence - 1, false);
+        }
       }
       stats.firstExternalSequence ??= replaySequence;
     } else if (code === 'e' && input !== 'typography') stats.unknownEdits++;
@@ -475,38 +594,39 @@ export function analyzeWriting(source: string, pauseThresholdMs: number): Writin
   return stats;
 }
 
-export function interpretWriting(stats: WritingAnalysis): { title: string; text: string; sequence?: number }[] {
-  const findings: { title: string; text: string; sequence?: number }[] = [];
-  const numbers = new Intl.NumberFormat(getLocale(), { maximumFractionDigits: 1 });
+export function interpretWriting(stats: WritingAnalysis) {
+  const findings: { kind: MessageKey; text: string; sequence?: number }[] = [];
+  const numbers = new Intl.NumberFormat(getLocale());
   const percentages = new Intl.NumberFormat(getLocale(), { style: 'percent', maximumFractionDigits: 1 });
-  const add = (title: MessageKey, text: MessageKey, values: Record<string, string> = {}) => findings.push({ title: t(title), text: t(text, values) });
-  if (stats.finalCharacters === 0) {
-    add('findingEmptyTitle', 'findingEmptyText');
-    return findings;
-  }
+  const add = (kind: MessageKey, values: Record<string, string>, sequence?: number) => {
+    findings.push({ kind, text: t(kind, values), sequence });
+  };
+  const pasteFinding = stats.largestPasteDeleted ? 'findingLargeInsertionDeleted' : 'findingLargeInsertionText';
+  const pasteSize = { largest: numbers.format(stats.largestUnattributedInsertion) };
   const remaining = stats.remainingOrigins;
-  if (remaining) {
+  if (remaining && stats.finalCharacters) {
     const typed = remaining.typing + remaining.composition;
     const uncertain = remaining.imported + remaining.restored + remaining.external + remaining.other;
-    const values = { typed: percentages.format(typed / stats.finalCharacters), pasted: percentages.format(remaining.paste / stats.finalCharacters), uncertain: percentages.format(uncertain / stats.finalCharacters),
-      count: numbers.format(stats.shortInsertions), limit: numbers.format(SHORT_FRAGMENT_LIMIT), largest: numbers.format(stats.largestUnattributedInsertion) };
-    if (typed > stats.finalCharacters / 2) add('findingTypedTitle', 'findingTypedText', values);
-    else if (remaining.paste > stats.finalCharacters / 2) add(stats.largeInsertions ? 'findingPastedTitle' : 'findingShortInsertionsTitle', stats.largeInsertions ? 'findingPastedText' : 'findingShortInsertionsText', values);
-    else if (uncertain > stats.finalCharacters / 2) add('findingUncertainTitle', 'findingUncertainText', values);
-    else add('findingMixedTitle', 'findingMixedText', values);
-    if (stats.largeInsertions > 0 && remaining.paste <= stats.finalCharacters / 2) add('findingLargeInsertionTitle', 'findingLargeInsertionText', values);
-  } else add('findingAttributionLimitedTitle', 'findingAttributionLimitedText');
-  if (stats.internalMoves || stats.internalCopies) add('findingInternalReuseTitle', 'findingInternalReuseText', { moves: numbers.format(stats.internalMoves), copies: numbers.format(stats.internalCopies) });
-  if (stats.typingIntervals) add('findingRhythmTitle', 'findingRhythmText', { median: numbers.format(stats.typingIntervals.median),
-    low: numbers.format(stats.typingIntervals.p25), high: numbers.format(stats.typingIntervals.p75), count: numbers.format(stats.typingIntervals.count) });
-  if (stats.revisions > 0) add('findingRevisedTitle', 'findingRevisedText', { count: numbers.format(stats.revisions), afterPause: numbers.format(stats.revisionsAfterPause) });
-  else add('findingUnrevisedTitle', 'findingUnrevisedText');
-  if (stats.largestReturn) {
-    findings.push({ title: t('findingReturnsTitle'), text: t('findingReturnsText', { count: numbers.format(stats.backwardReturns),
-      from: numbers.format(stats.largestReturn.fromLine), to: numbers.format(stats.largestReturn.toLine),
-      date: new Date(stats.largestReturn.time).toLocaleString(getLocale()) }), sequence: stats.largestReturn.sequence });
+    const values = { typed: percentages.format(typed / stats.finalCharacters), pasted: percentages.format(remaining.paste / stats.finalCharacters),
+      uncertain: percentages.format(uncertain / stats.finalCharacters), limit: numbers.format(SHORT_FRAGMENT_LIMIT),
+      passage: t(pasteFinding, pasteSize) };
+    if (typed > stats.finalCharacters / 2) add('findingTypedText', values);
+    else if (remaining.paste > stats.finalCharacters / 2) add(stats.largeInsertions ? 'findingPastedText' : 'findingShortInsertionsText', values,
+      stats.largeInsertions ? stats.largestPasteSequence - 1 : undefined);
+    else if (uncertain > stats.finalCharacters / 2) add('findingUncertainText', values);
+    else add('findingMixedText', values);
   }
-  if (stats.initialCharacters > 0 || stats.importedStates > 0) add('findingGapsTitle', 'findingGapsText', { initial: numbers.format(stats.initialCharacters), imports: numbers.format(stats.importedStates) });
-  else add('findingBlankStartTitle', 'findingBlankStartText');
+  if (stats.largeInsertions && (!remaining || remaining.paste <= stats.finalCharacters / 2)) {
+    add(pasteFinding, pasteSize, stats.largestPasteSequence - 1);
+  }
+  if (!stats.finalCharacters) return findings;
+  if (stats.internalMoves || stats.internalCopies) {
+    const occurrences = (count: number) => t(count === 1 ? 'occurrenceOnce' : 'occurrenceMany', { count: numbers.format(count) });
+    const key = !stats.internalMoves ? 'findingCopiesText' : !stats.internalCopies ? 'findingMovesText' : 'findingInternalReuseText';
+    add(key, { moves: occurrences(stats.internalMoves), copies: occurrences(stats.internalCopies) });
+  }
+  if (stats.largestReturn) add('findingReturnsText', { from: numbers.format(stats.largestReturn.fromLine),
+    to: numbers.format(stats.largestReturn.toLine) }, stats.largestReturn.sequence);
+  if (stats.initialCharacters) add('findingInitialText', { initial: t(stats.initialCharacters === 1 ? 'characterCountOne' : 'characterCountOther', { count: numbers.format(stats.initialCharacters) }) });
   return findings;
 }

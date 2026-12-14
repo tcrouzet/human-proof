@@ -19,7 +19,7 @@ export interface CheckedRecording {
   events: number;
   verifiedEvents: number;
   journalSHA256: string;
-  proofs: { note: string; events: number; status: 'verified' | 'pending' | 'unavailable'; block?: BitcoinAnchor }[];
+  proofs: { note: string; events: number; createdAt: string; status: 'verified' | 'pending' | 'unavailable'; block?: BitcoinAnchor }[];
 }
 
 const encode = (s: string) => new TextEncoder().encode(s).buffer;
@@ -56,7 +56,7 @@ export async function validateRecordingExport(raw: string | RecordingExport, rea
   const proofs: CheckedRecording['proofs'] = [];
   let verifiedEvents = 0;
   for (const [index, { digest, manifest, receipt }] of entries.entries()) {
-    const prefix = { note: manifest.note, events: manifest.journal.events };
+    const prefix = { note: manifest.note, events: manifest.journal.events, createdAt: manifest.createdAt };
     const expectedHash = entries[index + 1]?.manifest.previousBlockHash ?? undefined;
     const bytes = Uint8Array.from(atob(receipt), ch => ch.charCodeAt(0)).buffer;
     try {

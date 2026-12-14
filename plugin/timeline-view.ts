@@ -1,19 +1,19 @@
 import { getLocale, t } from './i18n';
-import { type timelineRates, typingSpeedLevel, type TimelineWindow } from './timeline';
+import { type timelineRates, typingSpeedBand, type TimelineWindow } from './timeline';
 
 export function showTimeline(parent: HTMLElement, windows: TimelineWindow[], speedData: ReturnType<typeof timelineRates>,
-  duration: (ms: number) => string, review: (sequence: number) => void): HTMLParagraphElement | undefined {
+  duration: (ms: number) => string, review: (sequence: number) => void) {
   if (!windows.length) return;
   const locale = getLocale();
   const number = new Intl.NumberFormat(locale, { maximumFractionDigits: 0 });
   const date = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium' });
-  const { rates, samples, median } = speedData;
+  const { rates, samples, median, bands } = speedData;
   const total = windows[windows.length - 1].last.elapsed;
   const x = (elapsed: number) => 4 + 992 * (elapsed / (total || 1));
   const y = (value: number, max: number, min = 0) => max === min ? 50 : 96 - 92 * ((value - min) / (max - min));
   const figure = parent.createEl('section', { cls: 'human-proof-timeline', attr: { 'aria-label': t('timelineTitle') } });
   const plot = (title: string, kind: string, min: number, max: number, path: string) => {
-    figure.createEl('h3', { text: title });
+    const heading = figure.createEl('h3', { text: title });
     const row = figure.createDiv({ cls: ['human-proof-timeline-plot', kind] });
     const scale = row.createDiv({ cls: 'human-proof-timeline-scale', attr: { 'aria-hidden': 'true' } });
     if (kind === 'human-proof-timeline-length') {
@@ -35,7 +35,7 @@ export function showTimeline(parent: HTMLElement, windows: TimelineWindow[], spe
     svg.createSvg('path', { cls: 'human-proof-timeline-data', attr: { d: path } });
     const guide = svg.createSvg('line', { cls: 'human-proof-timeline-guide', attr: { y1: 4, y2: 96 } });
     const dot = svg.createSvg('ellipse', { cls: 'human-proof-timeline-dot', attr: { rx: 4, ry: 3 } });
-    return { frame, svg, guide, dot, min, max };
+    return { heading, frame, svg, guide, dot, min, max };
   };
 
   const signsMax = Math.max(...windows.map(window => window.high.characters));
@@ -70,26 +70,41 @@ export function showTimeline(parent: HTMLElement, windows: TimelineWindow[], spe
   axis.createSpan({ text: t('timelineAxis') });
   axis.createSpan({ text: duration(total) });
   const readout = figure.createEl('p', { cls: 'human-proof-timeline-readout' });
-  let typingLevelLabel: HTMLParagraphElement | undefined;
+  let typingLevelLabel: HTMLElement | undefined;
   if (speed && median !== null) {
     const references = [
       ['max', 'timelineMaximum', maximum],
       ['mean', 'timelineMean', samples.reduce((sum, value) => sum + value, 0) / samples.length],
-      ['median', 'timelineMedian', median]
+      ['median', 'timelineMedian', median],
+      ['min', 'timelineMinimum', Math.min(...samples)]
     ] as const;
     const legend = figure.createDiv({ cls: 'human-proof-timeline-legend' });
+    const typingLevel = t(typingSpeedBand(median).level).toLocaleLowerCase(locale);
     for (const [kind, label, value] of references) {
       const cls = ['human-proof-timeline-reference', `is-${kind}`];
       const level = y(value, rateMax);
       speed.svg.createSvg('path', { attr: { class: cls.join(' '), d: `M4 ${level}H996` } });
-      legend.createSpan({ cls, text: t(label, { rate: number.format(value) }) });
+      const entry = legend.createSpan({ cls, text: t(label, { rate: number.format(value), level: typingLevel }) });
+      if (kind === 'median') typingLevelLabel = entry;
     }
-    const wordsPerMinute = median / 5;
-    typingLevelLabel = figure.createEl('p', { text: t('timelineTypingLevel', {
-      rate: wordsPerMinute.toLocaleString(locale, { maximumFractionDigits: 1 }), level: t(typingSpeedLevel(wordsPerMinute))
-    }) });
+    const activeMs = bands.reduce((sum, band) => sum + band.activeMs, 0);
+    const percent = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 1 });
+    const table = figure.createEl('table');
+    table.createEl('caption', { text: t('timeByTypingLevel', { total: duration(activeMs) }) });
+    const headings = table.createEl('thead').createEl('tr');
+    for (const label of [t('copyTestLevel'), t('bandRateUnit'), t('bandDuration'), '%']) {
+      headings.createEl('th', { text: label, attr: { scope: 'col' } });
+    }
+    const body = table.createEl('tbody');
+    for (const band of bands) {
+      const row = body.createEl('tr');
+      row.createEl('th', { text: t(band.level), attr: { scope: 'row' } });
+      const min = number.format(band.min);
+      row.createEl('td', { text: band.max === undefined ? t('bandFrom', { min }) : t('bandRange', { min, max: number.format(band.max) }) });
+      row.createEl('td', { text: duration(band.activeMs) });
+      row.createEl('td', { text: percent.format(band.activeMs / activeMs) });
+    }
   }
-  figure.createEl('p', { cls: 'human-proof-timeline-caption', text: t('timelineHelp') });
   const replay = figure.createEl('button', { text: t('reviewInReplay'), attr: { type: 'button' } });
   const plots = speed ? [signs, speed] : [signs];
   let selected = positions.length - 1;
@@ -161,5 +176,5 @@ export function showTimeline(parent: HTMLElement, windows: TimelineWindow[], spe
     frame.addEventListener('blur', leave);
   }
   select(selected);
-  return typingLevelLabel;
+  return { helpLabel: (speed ?? signs).heading, typingLevelLabel };
 }

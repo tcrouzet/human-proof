@@ -1,5 +1,5 @@
 import { addPanelClose } from './panel-close';
-import { ItemView, type TFile, type ViewStateResult, type WorkspaceLeaf } from 'obsidian';
+import { ItemView, type ViewStateResult, type WorkspaceLeaf } from 'obsidian';
 import { bitcoinExplorer } from './bitcoin-proof';
 import type { CheckpointStore } from './checkpoint-store';
 import { getLocale, t } from './i18n';
@@ -8,16 +8,10 @@ export const checkpointViewType = 'human-proof-checkpoints';
 export class CheckpointView extends ItemView {
   private path = '';
   private generation = 0;
-  private sending = false;
   private refreshPending = false;
-  private previousConfirmed = false;
-  private editedSinceProbe = false;
-  private submitButton?: HTMLButtonElement;
 
   constructor(leaf: WorkspaceLeaf, private readonly store: CheckpointStore,
-    private readonly send: (file: TFile) => Promise<boolean>,
-    private readonly issue: (note: string, id: string) => string | undefined,
-    private readonly manualMode: () => boolean) {
+    private readonly issue: (note: string, id: string) => string | undefined) {
     super(leaf);
     this.contentEl.addClass('human-proof-checkpoints');
     addPanelClose(this, t('closeCheckpoints'));
@@ -38,88 +32,34 @@ export class CheckpointView extends ItemView {
   async onClose(): Promise<void> {
     this.generation++;
     this.refreshPending = false;
-    this.submitButton = undefined;
-  }
-
-  editsSaved(path: string): void {
-    if (path === this.path && this.submitButton && !this.sending && this.manualMode()) {
-      this.editedSinceProbe = true;
-      if (this.previousConfirmed) this.submitButton.disabled = false;
-    }
   }
 
   refresh(paths?: ReadonlySet<string>): void {
     if (paths && this.path && !paths.has(this.path)) return;
-    if (!this.manualMode()) {
-      this.submitButton?.remove();
-      this.submitButton = undefined;
-    }
     this.refreshPending = true;
     this.refreshWhenReady();
   }
 
   private refreshWhenReady(): void {
-    if (!this.refreshPending || this.sending) return;
+    if (!this.refreshPending) return;
     const selection = this.contentEl.ownerDocument.getSelection();
     if (selection && !selection.isCollapsed && (this.contentEl.contains(selection.anchorNode)
       || this.contentEl.contains(selection.focusNode))) return;
     void this.show();
   }
 
-  private async sendCheckpoint(path: string, status: HTMLElement): Promise<void> {
-    if (!this.manualMode()) return;
-    if (this.sending) throw new Error(t('checkpointSending'));
-    const file = this.app.vault.getFileByPath(path);
-    if (!file) throw new Error(t('invalidNotePath'));
-    const generation = this.generation;
-    this.sending = true;
-    status.setText(t('checkpointSending'));
-    let message = '';
-    try {
-      if (!await this.send(file)) message = t('checkpointNoChanges');
-    } catch (error) {
-      message = error instanceof Error ? error.message : String(error);
-    } finally {
-      this.sending = false;
-    }
-    if (generation !== this.generation) return;
-    if (this.path === path) this.path = file.path;
-    await this.show(message);
-  }
-
-  private async show(message = ''): Promise<void> {
+  private async show(): Promise<void> {
     const path = this.path, generation = ++this.generation;
     this.refreshPending = false;
-    this.submitButton = undefined;
     this.contentEl.empty();
     const active = () => generation === this.generation;
     this.contentEl.createEl('h3', { text: path ? t('checkpointsTitle', { path }) : t('checkpoints') });
-    const controls = path && this.manualMode() ? this.contentEl.createDiv({ cls: 'human-proof-replay-controls' }) : undefined;
-    const summary = this.contentEl.createEl('p', { text: message, attr: { role: 'status' } });
-    if (controls) {
-      this.previousConfirmed = false;
-      this.editedSinceProbe = false;
-      const button = this.submitButton = controls.createEl('button', { text: t('submitCheckpoint'), attr: { type: 'button' } });
-      button.disabled = true;
-      void this.store.prepare(path).then(checkpoint => {
-        if (!active() || this.submitButton !== button || this.sending) return;
-        this.previousConfirmed = checkpoint !== 'waiting';
-        if (checkpoint === 'waiting') {
-          if (!message) summary.setText(t('checkpointWaitingForPrevious'));
-        } else button.disabled = !checkpoint && !this.editedSinceProbe;
-      }).catch(error => {
-        if (active() && this.submitButton === button) summary.setText(error instanceof Error ? error.message : String(error));
-      });
-      button.addEventListener('click', () => {
-        button.disabled = true;
-        void this.sendCheckpoint(path, summary).catch(error => summary.setText(error instanceof Error ? error.message : String(error)));
-      });
-    }
+    const summary = this.contentEl.createEl('p', { attr: { role: 'status' } });
     try {
       const entries = await this.store.list(path || undefined);
       if (!active()) return;
       if (!entries.length) {
-        summary.setText(message || t(path ? 'noCheckpoints' : 'noVaultCheckpoints'));
+        summary.setText(t(path ? 'noCheckpoints' : 'noVaultCheckpoints'));
         return;
       }
       const table = this.contentEl.createEl('table', { cls: 'human-proof-checkpoint-list' });

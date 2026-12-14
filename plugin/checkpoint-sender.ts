@@ -13,7 +13,6 @@ export function validTimestampInterval(value: unknown): value is number {
 export class CheckpointSender {
   private readonly client = new OpenTimestampsBrowserClient();
   private readonly pending = new Set<TFile>();
-  private readonly sending = new Set<TFile>();
   private timer?: number;
   private running = false;
   private interval?: number;
@@ -37,32 +36,24 @@ export class CheckpointSender {
     this.schedule();
   }
 
-  async send(file: TFile, automatic = false): Promise<boolean> {
-    if (this.sending.has(file)) throw new Error(t('checkpointSending'));
-    this.sending.add(file);
-    try {
-      const path = file.path;
-      const checkpoint = await this.durable(() => this.store.prepare(path));
-      if (!checkpoint) return false;
-      if (checkpoint === 'waiting') {
-        if (!automatic) throw new Error(t('checkpointWaitingForPrevious'));
-        if (this.interval !== undefined && this.eligible(file)) this.pending.add(file);
-        return false;
-      }
-      if (!navigator.onLine) throw new Error(t('checkpointOffline'));
-      if (checkpoint.previousProof) await checkPreviousBlock(checkpoint.previousProof);
-      const digest = await sha256(checkpoint.bytes);
-      if (automatic && (this.interval === undefined || !this.eligible(file))) return false;
-      const receipt = await this.client.stamp(digest).catch(() => {
-        throw new Error(t('checkpointSendFailed'));
-      });
-      const receiptPath = file.path;
-      await this.durable(() => this.store.saveSubmission(receiptPath, checkpoint.id, checkpoint.bytes, digest, Uint8Array.from(receipt).buffer));
-      this.submitted(file);
-      return true;
-    } finally {
-      this.sending.delete(file);
+  private async send(file: TFile): Promise<void> {
+    const path = file.path;
+    const checkpoint = await this.durable(() => this.store.prepare(path));
+    if (!checkpoint) return;
+    if (checkpoint === 'waiting') {
+      this.enqueue(file);
+      return;
     }
+    if (!navigator.onLine) throw new Error(t('checkpointOffline'));
+    if (checkpoint.previousProof) await checkPreviousBlock(checkpoint.previousProof);
+    const digest = await sha256(checkpoint.bytes);
+    if (this.interval === undefined || !this.eligible(file)) return;
+    const receipt = await this.client.stamp(digest).catch(() => {
+      throw new Error(t('checkpointSendFailed'));
+    });
+    const receiptPath = file.path;
+    await this.durable(() => this.store.saveSubmission(receiptPath, checkpoint.id, checkpoint.bytes, digest, Uint8Array.from(receipt).buffer));
+    this.submitted(file);
   }
 
   private schedule(): void {
@@ -86,11 +77,11 @@ export class CheckpointSender {
       for (const file of files) {
         if (this.interval === undefined) break;
         if (!this.eligible(file)) continue;
-        if (!navigator.onLine || this.sending.has(file)) {
+        if (!navigator.onLine) {
           this.pending.add(file);
           continue;
         }
-        try { await this.send(file, true); }
+        try { await this.send(file); }
         catch (error) {
           if (this.interval !== undefined && this.eligible(file)) {
             this.pending.add(file);

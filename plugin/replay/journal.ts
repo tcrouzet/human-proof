@@ -1,4 +1,5 @@
-import { automaticQuote, journalInput, reconstructJournal, type Change } from '../journal';
+import type { Text } from '@codemirror/state';
+import { automaticQuote, frenchSpacing, journalInput, reconstructJournal, type Change } from '../journal';
 import { createResumeStep } from './recording/engine';
 import { RECORDING_FORMAT, RECORDING_FORMAT_VERSION, type RecordingFile, type RecordingStep } from './recording/types';
 
@@ -7,12 +8,14 @@ export function replayRecording(source: string): { recording: RecordingFile; del
   let keyboardChecked = false;
   const toolSteps = new Set<number>();
   const steps: RecordingStep[] = [], delays: number[] = [];
-  const edit = (changes: Change[], delay: number, checkQuotes = false) => {
+  const edit = (changes: Change[], delay: number, before?: Text) => {
     let offset = 0;
     steps.push({ sequence: steps.length + 1, kind: 'edit', changes: changes.map(([position, deletedText, insertedText]) => {
       const fromAfter = position + offset;
       offset += insertedText.length - deletedText.length;
-      return { ...(checkQuotes && automaticQuote(deletedText, insertedText) ? { automaticQuote: true as const } : {}), fromBefore: position, toBefore: position + deletedText.length, fromAfter, toAfter: fromAfter + insertedText.length, deletedText, insertedText };
+      return { ...(before && automaticQuote(deletedText, insertedText) ? { automaticQuote: true as const } : {}),
+        ...(before && frenchSpacing(before, position, deletedText, insertedText) ? { automaticSpacing: true as const } : {}),
+        fromBefore: position, toBefore: position + deletedText.length, fromAfter, toAfter: fromAfter + insertedText.length, deletedText, insertedText };
     }) });
     delays.push(pendingDelay + delay);
     pendingDelay = 0;
@@ -35,9 +38,9 @@ export function replayRecording(source: string): { recording: RecordingFile; del
         index++;
       }
     } else {
-      const input = journalInput(row, keyboardChecked);
-      edit(row[2], row[1], input === 'typography' || input === 'external' || row[0] === 'e');
-      if (input === 'external') toolSteps.add(steps.length);
+      const input = journalInput(row, keyboardChecked, before);
+      edit(row[2], row[1], input === 'typography' || input === 'external' || row[0] === 'e' ? before : undefined);
+      if (input === 'external' || input === 'correction') toolSteps.add(steps.length);
     }
   });
   return { recording: { format: RECORDING_FORMAT, formatVersion: RECORDING_FORMAT_VERSION, initialText, steps }, delays, toolSteps, incompleteTail: result.incompleteTail };

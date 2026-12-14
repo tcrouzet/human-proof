@@ -22,8 +22,7 @@ export function spliceSpans(spans: Spans, from: number, to: number, length: numb
   return result;
 }
 
-export function resumeSpans(spans: Spans, before: string, after: string, markInserted: boolean): Spans {
-  const diff = compareTextChanges(before, after);
+export function resumeSpans(spans: Spans, before: string, after: string, markInserted: boolean, diff = compareTextChanges(before, after)): Spans {
   if (diff) {
     for (let i = diff.deleted.length - 1; i >= 0; i--) {
       const { from, to } = diff.deleted[i];

@@ -37,7 +37,6 @@ export default class HumanProofPlugin extends Plugin {
   private settingsWrite: Promise<void> = Promise.resolve();
   pauseThresholdSeconds = 5;
   doomedColor = '#ffea00';
-  timestampMode: 'manual' | 'automatic' = 'manual';
   timestampIntervalMinutes = 15;
   private checkpointSender?: CheckpointSender;
   private failure = '';
@@ -49,7 +48,6 @@ export default class HumanProofPlugin extends Plugin {
     const saved: unknown = await this.loadData();
     if (saved && typeof saved === 'object') {
       const data = saved as Record<string, unknown>;
-      if (data.timestampMode === 'automatic') this.timestampMode = 'automatic';
       if (validTimestampInterval(data.timestampIntervalMinutes)) this.timestampIntervalMinutes = data.timestampIntervalMinutes;
       if (typeof data.doomedColor === 'string' && hexColor.test(data.doomedColor)) this.doomedColor = data.doomedColor;
       if (typeof data.trackingMarkerColor === 'string' && hexColor.test(data.trackingMarkerColor)) this.trackingMarkerColor = data.trackingMarkerColor;
@@ -88,21 +86,20 @@ export default class HumanProofPlugin extends Plugin {
       }));
     const verifier = new CheckpointVerifier(checkpoints, this.app.vault, durable, paths => this.refreshCheckpoints(paths),
       async (file, submittedBytes) => {
-        if (this.timestampMode === 'automatic' && this.isTracked(file.path) && await checkpoints.hasLaterEntries(file.path, submittedBytes)) {
+        if (this.isTracked(file.path) && await checkpoints.hasLaterEntries(file.path, submittedBytes)) {
           this.checkpointSender?.enqueue(file);
         }
       });
     this.register(() => verifier.close());
     this.registerDomEvent(window, 'online', () => verifier.request());
-    const sender = new CheckpointSender(checkpoints, durable, file => this.timestampMode === 'automatic' && file.extension.toLowerCase() === 'md'
+    const sender = new CheckpointSender(checkpoints, durable, file => file.extension.toLowerCase() === 'md'
       && this.isTracked(file.path) && this.app.vault.getFileByPath(file.path) === file, file => {
       verifier.request();
       this.refreshCheckpoints(new Set([file.path]));
     });
     this.checkpointSender = sender;
-    sender.configure(this.timestampMode === 'automatic' ? this.timestampIntervalMinutes : undefined);
-    this.registerView(checkpointViewType, leaf => new CheckpointView(leaf, checkpoints, file => sender.send(file),
-      (note, id) => verifier.issue(note, id), () => this.timestampMode === 'manual'));
+    sender.configure(this.timestampIntervalMinutes);
+    this.registerView(checkpointViewType, leaf => new CheckpointView(leaf, checkpoints, (note, id) => verifier.issue(note, id)));
     const exportNote = (file: TFile) => {
       const filename = file.basename + '.humanproof';
       void durable(() => checkpoints.exportRecording(file.path))
@@ -143,9 +140,6 @@ export default class HumanProofPlugin extends Plugin {
           submenu.addItem(action => action.setTitle(t('analysis')).setIcon('chart-no-axes-combined').onClick(() => {
             void panel.open(analysisViewType, file.path).catch(error => new Notice(String(error)));
           }));
-          submenu.addItem(action => action.setTitle(t('checkpoints')).setIcon('fingerprint').onClick(() => {
-            void panel.open(checkpointViewType, file.path).catch(error => new Notice(String(error)));
-          }));
           submenu.addItem(action => action.setTitle(t('exportRecording')).setIcon('download').onClick(() => {
             exportNote(file);
           }));
@@ -165,9 +159,6 @@ export default class HumanProofPlugin extends Plugin {
     this.registerEvent(this.app.workspace.on('editor-menu', (menu, _editor, info) => humanProofMenu(menu, info.file)));
     this.addCommand({ id: 'validate-recording', name: t('validateRecording'), callback: () => proofPicker.open(activeDocument) });
     this.addRibbonIcon('shield-check', t('validateRecording'), verifyProof);
-    this.addCommand({ id: 'list-checkpoints', name: t('checkpoints'), callback: () => {
-      void panel.open(checkpointViewType, '').catch(error => new Notice(String(error)));
-    } });
     workspace.onLayoutReady(() => {
       panel.restore();
       this.registerEvent(workspace.on('active-leaf-change', leaf => {
@@ -204,7 +195,7 @@ export default class HumanProofPlugin extends Plugin {
         this.scheduleTrackingMarkers();
       }).catch(error => console.error('Human Proof', error));
     });
-    this.registerEditorExtension(captureExtension(() => this.recorder, path => this.isTracked(path)));
+    this.registerEditorExtension(captureExtension(() => this.recorder, path => this.isTracked(path), () => workspace.activeEditor));
     this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
       if ((file instanceof TFolder || /\.md$/i.test(oldPath) || /\.md$/i.test(file.path))
         && this.canTrackPath(oldPath) && this.canTrackPath(file.path)) {
@@ -269,14 +260,8 @@ export default class HumanProofPlugin extends Plugin {
     this.recorder = new Recorder(store, () => {
       if (this.recorder?.error && !this.failure) this.report(new Error(this.recorder.error));
     }, path => {
-      if (this.timestampMode === 'automatic') {
-        const file = this.app.vault.getFileByPath(path);
-        if (file) this.checkpointSender?.enqueue(file);
-      } else {
-        for (const leaf of this.app.workspace.getLeavesOfType(checkpointViewType)) {
-          if (leaf.view instanceof CheckpointView) leaf.view.editsSaved(path);
-        }
-      }
+      const file = this.app.vault.getFileByPath(path);
+      if (file) this.checkpointSender?.enqueue(file);
     });
     this.failure = '';
   }
@@ -413,7 +398,7 @@ export default class HumanProofPlugin extends Plugin {
     const data = { trackingRules: [...this.trackingRules], excludedPaths: [...this.exclusions.paths], excludedPrefixes: this.exclusions.prefixes,
       trackingMarkerColor: this.trackingMarkerColor,
       pauseThresholdSeconds: this.pauseThresholdSeconds, doomedColor: this.doomedColor,
-      timestampMode: this.timestampMode, timestampIntervalMinutes: this.timestampIntervalMinutes };
+      timestampIntervalMinutes: this.timestampIntervalMinutes };
     const write = this.settingsWrite.then(() => this.saveData(data));
     this.settingsWrite = write.catch(() => {});
     return write;
@@ -434,26 +419,16 @@ export default class HumanProofPlugin extends Plugin {
     }
   }
 
-  async setTimestamping(mode: 'manual' | 'automatic', minutes: number): Promise<void> {
+  async setTimestampInterval(minutes: number): Promise<void> {
     if (!validTimestampInterval(minutes)) throw new RangeError(t('invalidTimestampInterval'));
-    const previousMode = this.timestampMode;
     const previousMinutes = this.timestampIntervalMinutes;
-    this.timestampMode = mode;
     this.timestampIntervalMinutes = minutes;
     try { await this.saveSettings(); }
     catch (error) {
-      if (this.timestampMode === mode && this.timestampIntervalMinutes === minutes) {
-        this.timestampMode = previousMode;
-        this.timestampIntervalMinutes = previousMinutes;
-        this.checkpointSender?.configure(previousMode === 'automatic' ? previousMinutes : undefined);
-        this.refreshCheckpoints();
-      }
+      if (this.timestampIntervalMinutes === minutes) this.timestampIntervalMinutes = previousMinutes;
       throw error;
     }
-    if (this.timestampMode === mode && this.timestampIntervalMinutes === minutes) {
-      this.checkpointSender?.configure(mode === 'automatic' ? minutes : undefined);
-      this.refreshCheckpoints();
-    }
+    if (this.timestampIntervalMinutes === minutes) this.checkpointSender?.configure(minutes);
   }
 
   async setPauseThresholdSeconds(seconds: number): Promise<void> {

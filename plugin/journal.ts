@@ -18,14 +18,34 @@ export function automaticQuote(removed: string, added: string): boolean {
   return /^(?:«[ \u00a0\u202f]?|[ \u00a0\u202f]?»)$/.test(added) && (removed === '' || removed === '"');
 }
 
-export function journalInput(row: Extract<JournalRow, { 2: Change[] }>, keyboardChecked: boolean): 'typing' | 'external' | 'typography' | undefined {
+export function frenchSpacing(before: Text, pos: number, removed: string, added: string): boolean {
+  if (!added || added.length > 2 || removed.length > 2) return false;
+  const space = /^[\u00a0\u202f]$/;
+  const punctuation = /^[:;!?]$/;
+  if (space.test(added)) {
+    return (removed === '' || /^[ \u00a0\u202f]$/.test(removed)) && punctuation.test(before.sliceString(pos + removed.length, pos + removed.length + 1));
+  }
+  if (punctuation.test(added)) return !removed && pos > 0 && space.test(before.sliceString(pos - 1, pos));
+  return space.test(added[0]) && punctuation.test(added[1]) &&
+    (removed === '' || removed === ' ' || removed === added[1] || removed === ' ' + added[1]);
+}
+
+export function plainLineBreaks(changes: Change[]): boolean {
+  return changes.every(([, removed, added]) => added === '\n' && /^[ \t]*$/.test(removed));
+}
+
+export function journalInput(row: Extract<JournalRow, { 2: Change[] }>, keyboardChecked: boolean, before: Text): 'typing' | 'external' | 'typography' | 'lineBreak' | 'correction' | undefined {
   if (row[0] === 't' && keyboardChecked) {
     const key = row[2][0][2];
     const point = key.codePointAt(0);
     if (point !== undefined && String.fromCodePoint(point) === key && row[2].every(change => change[2] === key)) return 'typing';
   } else if (row[0] !== 'a' && row[0] !== 'e') return;
-  if (row[2].every(([, removed, added]) => automaticQuote(removed, added))) return 'typography';
-  if (row[0] !== 'e' || keyboardChecked || row[3] === 'insertReplacementText' || row[3] === 'remote') return 'external';
+  if (row[2].every(([pos, removed, added]) => automaticQuote(removed, added) || frenchSpacing(before, pos, removed, added))) return 'typography';
+  if (row[0] === 'e') {
+    if (row[3] === 'input' && plainLineBreaks(row[2])) return 'lineBreak';
+    if (row[3] === 'insertReplacementText' || row[3] === 'input.toolbox-correction') return 'correction';
+  }
+  if (row[0] !== 'e' || keyboardChecked || row[3] === 'remote') return 'external';
 }
 
 export const eventCodes: Record<string, Exclude<JournalRow[0], 2 | '=' | '@' | '+' | 'c'>> = {
@@ -34,6 +54,17 @@ export const eventCodes: Record<string, Exclude<JournalRow[0], 2 | '=' | '@' | '
   'input.drop': 'o', 'move.drop': 'm', 'input.complete': 'a'
 };
 const editCodes = new Set<string>(Object.values(eventCodes));
+
+export function clipboardOrDeleteCode(event: string | undefined) {
+  if (!event) return;
+  const [action, detail] = event.split('.', 2);
+  if (action === 'input' && detail === 'paste') return 'p';
+  if (action !== 'delete') return;
+  if (detail === 'cut') return 'x';
+  if (detail === 'backward') return 'b';
+  if (detail === 'forward') return 'f';
+  return 'd';
+}
 
 // Group only individual code points, so each preserved interval maps to one transaction.
 export function encodeRows(rows: JournalRow[]): string {
@@ -102,6 +133,13 @@ export function reconstructJournal(source: string, visit?: (row: JournalRow, bef
       }
     }
     events++;
+    if (visit && code === 'e' && typeof row[3] === 'string') {
+      const recognized = clipboardOrDeleteCode(row[3]);
+      if (recognized) {
+        visit([recognized, row[1], row[2] as Change[]], before, events, text);
+        continue;
+      }
+    }
     visit?.(row as JournalRow, before, events, text);
   }
   if (!events) throw new Error(t('missingInitialState'));

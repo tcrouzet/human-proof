@@ -5,7 +5,7 @@ import { interpretWriting, SHORT_FRAGMENT_LIMIT, type WritingAnalysis } from './
 import type { CheckedRecording, RecordingExport } from './recording-export';
 import { bitcoinExplorer } from './bitcoin-proof';
 import { showTimeline } from './timeline-view';
-import { timelineRates, typingSpeedLevel } from './timeline';
+import { timelineRates, typingSpeedBand } from './timeline';
 import source from './analysis-worker.ts?worker';
 
 import proofSource from './export-worker.ts?worker';
@@ -61,7 +61,7 @@ export class AnalysisView extends ItemView {
     const imported = this.imported(this.path);
     const show = (recording: CheckedRecording) => {
       if (imported) imported.recording = recording;
-      const complete = recording.verifiedEvents === recording.events;
+      const complete = recording.proofs.length > 0 && recording.verifiedEvents === recording.events;
       setIcon(symbol, complete ? 'circle-check' : 'circle-minus');
       symbol.addClass(complete ? 'is-verified' : 'is-unconfirmed');
       this.showValidation(details, recording);
@@ -104,22 +104,33 @@ export class AnalysisView extends ItemView {
 
   private showValidation(section: HTMLElement, recording: CheckedRecording): void {
     section.empty();
-    let summary: 'exportFullyVerified' | 'exportPartlyVerified' | 'proofUnavailable' | 'proofPending' | 'exportNoCheckpoints';
-    if (recording.verifiedEvents === recording.events) summary = 'exportFullyVerified';
-    else if (recording.verifiedEvents > 0) summary = 'exportPartlyVerified';
-    else if (recording.proofs.some(proof => proof.status === 'unavailable')) summary = 'proofUnavailable';
-    else summary = recording.proofs.length ? 'proofPending' : 'exportNoCheckpoints';
-    section.createEl('p', { text: t(summary) });
-    if (!recording.proofs.length) return;
+    if (!recording.proofs.length) {
+      section.createEl('p', { text: t('exportNoCheckpoints') });
+      return;
+    }
     const list = section.createEl('ol');
+    const dates = new Intl.DateTimeFormat(getLocale(), { dateStyle: 'short', timeStyle: 'short' });
+    let start: string | undefined;
     for (const proof of recording.proofs) {
       const row = list.createEl('li');
+      const date = dates.format(new Date(proof.createdAt));
+      const period = row.createDiv();
+      if (proof.status === 'verified') {
+        const label = t('checkpointStateVerified');
+        const mark = period.createSpan({ cls: 'human-proof-checkpoint-check', attr: { role: 'img', 'aria-label': label, title: label } });
+        setIcon(mark, 'check');
+      }
+      period.appendText(start === undefined ? t('checkpointFirstPeriodSummary', { date }) : t('checkpointPeriodSummary', { start, date }));
+      start = date;
       if (proof.block) {
         const { height, time, hash } = proof.block;
         row.createEl('a', { text: t('checkpointBitcoinBlock', { height: height.toLocaleString(getLocale()) }),
           href: bitcoinExplorer + '/block/' + hash, attr: { target: '_blank', rel: 'noopener noreferrer' } });
         row.appendText(' — ' + t('checkpointAttestedDate', { date: new Date(time * 1000).toLocaleString(getLocale()) }));
-      } else row.setText(t(proof.status === 'pending' ? 'proofBlockPending' : 'checkpointStateError'));
+      } else row.appendText(t(proof.status === 'pending' ? 'proofBlockPending' : 'checkpointStateError'));
+    }
+    if (recording.proofs[recording.proofs.length - 1].events < recording.events) {
+      section.createEl('p', { text: t('changesAfterCheckpoint') });
     }
   }
 
@@ -150,14 +161,14 @@ export class AnalysisView extends ItemView {
 
   private showAnalysis(stats: WritingAnalysis): void {
     const number = (value: number | null, suffix = '') => value === null ? t('notMeasurable') : value.toLocaleString(getLocale(), { maximumFractionDigits: 1 }) + suffix;
-    const quantity = (value: number | null, unit: 'characterCount' | 'typingRate' | 'wordRate') => {
+    const quantity = (value: number | null, unit: 'characterCount' | 'typingRate') => {
       if (value === null) return t('notMeasurable');
       const form = new Intl.PluralRules(getLocale(), { maximumFractionDigits: 1 }).select(value) === 'one' ? 'One' : 'Other';
       return t(`${unit}${form}`, { count: number(value) });
     };
     const percent = (value: number | null) => value === null ? t('notMeasurable') : new Intl.NumberFormat(getLocale(), { style: 'percent', maximumFractionDigits: 1 }).format(value);
     const duration = (value: number) => {
-      if (value < 1000) return number(value, ' ms');
+      if (value > 0 && value < 1000) return number(value, ' ms');
       const seconds = Math.round(value / 1000), hours = Math.floor(seconds / 3600), minutes = Math.floor(seconds % 3600 / 60);
       const unit = (value: number, unit: string) => new Intl.NumberFormat(getLocale(), { style: 'unit', unit, unitDisplay: 'short' }).format(value);
       return [hours ? unit(hours, 'hour') : '', minutes || hours ? unit(minutes, 'minute') : '', unit(seconds % 60, 'second')].filter(Boolean).join(' ');
@@ -176,8 +187,9 @@ export class AnalysisView extends ItemView {
       end: date.format(stats.timeline[stats.timeline.length - 1].last.time), final: quantity(stats.finalCharacters, 'characterCount')
     });
     const median = speedData.median;
-    const writingSummary = this.report.createEl('p', { text: median === null ? range : t('writingRangeWithSpeed', {
-      range, speed: number(median / 60), level: t(typingSpeedLevel(median / 5)).toLocaleLowerCase(getLocale())
+    const band = median === null ? undefined : typingSpeedBand(median);
+    const writingSummary = this.report.createEl('p', { text: median === null || !band ? range : t('writingRangeWithSpeed', {
+      range, speed: median.toLocaleString(getLocale(), { maximumFractionDigits: 0 }), level: t(band.level).toLocaleLowerCase(getLocale())
     }) });
     if (!stats.finalCharacters) this.report.createEl('p', { text: t('externalShareEmpty') });
     else if (stats.remainingExternalReplacements !== null || !stats.externalEdits) {
@@ -186,26 +198,48 @@ export class AnalysisView extends ItemView {
         share: new Intl.NumberFormat(getLocale(), { style: 'percent', maximumSignificantDigits: 3 }).format(replaced / stats.finalCharacters),
         count: number(replaced), total: number(stats.finalCharacters)
       }) });
-    } else this.report.createEl('p', { text: t('externalShareUnknown') });
+    }
     this.report.createEl('button', { text: t('replayWriting'), attr: { type: 'button' } }).onclick = () => review(0);
-    if (stats.firstExternalSequence !== null) {
-      const sequence = stats.firstExternalSequence;
+    const corrections = stats.corrections;
+    if (corrections.firstSequence !== null) {
+      const sequence = corrections.firstSequence;
       this.report.createEl('h3', { text: t('findingExternalTitle') });
-      this.report.createEl('p', { text: t('findingExternalText', {
-        count: number(stats.externalEdits), inserted: number(stats.externalInserted), deleted: number(stats.externalDeleted)
+      const toolbox = stats.toolboxCorrections;
+      if (corrections.count > toolbox.count) this.report.createEl('p', { text: t('findingExternalText', {
+        count: number(corrections.count), inserted: number(corrections.inserted), deleted: number(corrections.deleted)
       }) });
-      if (stats.replacementInputs) this.report.createEl('p', { text: t('reportedReplacements', { count: number(stats.replacementInputs) }) });
+      if (toolbox.count) this.report.createEl('p', { text: t('toolboxCorrectionSource', {
+        count: number(toolbox.count), total: quantity(toolbox.inserted + toolbox.deleted, 'characterCount'),
+        inserted: number(toolbox.inserted), deleted: number(toolbox.deleted)
+      }) });
       this.report.createEl('button', { text: t('replayFirstExternal'), attr: { type: 'button' } }).onclick = () => review(sequence - 1);
     }
+    if (stats.firstUnfocusedSequence !== null) {
+      const row = this.report.createEl('p', { text: t('unfocusedEdits', { count: number(stats.unfocusedEdits) }) + ' ' });
+      replayButton(row, stats.firstUnfocusedSequence - 1);
+    }
+    const examples = stats.replacementExamples.filter(example => !example.resumed);
+    if (examples.length) {
+      this.report.createEl('h3', { text: t('unlabelledReplacements') });
+      const list = this.report.createEl('ul');
+      for (const example of examples) {
+        const row = list.createEl('li', { text: t('replacementExample', { before: example.before, after: example.after }) + ' ' });
+        replayButton(row, example.sequence);
+      }
+    }
     if (stats.legacyTypingEdits) this.report.createEl('p', { text: t('legacyTypingNote') });
-    const typingLevelLabel = showTimeline(this.report, stats.timeline, speedData, duration, review);
-    this.report.createEl('h3', { text: t('processReading') });
-    const findings = this.report.createEl('ul');
-    for (const finding of interpretWriting(stats)) {
-      const entry = findings.createEl('li');
-      entry.createEl('strong', { text: finding.title });
-      entry.createEl('p', { text: finding.text });
-      if (finding.sequence !== undefined) replayButton(entry, finding.sequence);
+    const timeline = showTimeline(this.report, stats.timeline, speedData, duration, review);
+    const findings = interpretWriting(stats);
+    if (findings.length) {
+      this.report.createEl('h3', { text: t('processReading') });
+      const list = this.report.createEl('ul');
+      for (const finding of findings) {
+        const entry = list.createEl('li', { text: finding.text });
+        if (finding.sequence !== undefined) {
+          entry.appendText(' ');
+          replayButton(entry, finding.sequence);
+        }
+      }
     }
     const details = this.report.createEl('section');
     const notes: { label: HTMLElement; text: string }[] = [];
@@ -230,14 +264,18 @@ export class AnalysisView extends ItemView {
       [t('originExternal'), quantity(stats.remainingOrigins.external, 'characterCount')],
       [t('originOther'), quantity(stats.remainingOrigins.other, 'characterCount')]
     ]);
-    details.createEl('p', { text: t('phaseHelp', { shown: number(stats.phases.length), total: number(stats.phaseCount) }) });
-    details.createEl('h3', { text: t('mainSequences') });
+    if (stats.phases.length) details.createEl('h3', { text: t('mainSequences') });
     const sequences = details.createEl('ol');
     for (const phase of stats.phases) {
       const entry = sequences.createEl('li');
       entry.createEl('strong', { text: t('phaseLabel', { date: new Date(phase.start).toLocaleString(getLocale()), kind: t(phase.kind) }) });
-      entry.createEl('p', { text: t('phaseSummary', { edits: number(phase.edits), added: number(phase.inserted), removed: number(phase.deleted), duration: duration(phase.end - phase.start),
-        rate: quantity(phase.typingMs > 0 ? phase.measuredCharacters * 60000 / phase.typingMs : null, 'typingRate') }) });
+      const summary = entry.createEl('p', { text: t('phaseSummary', {
+        added: number(phase.inserted), removed: number(phase.deleted), duration: duration(phase.end - phase.start)
+      }) });
+      if (phase.typingMs > 0) {
+        const rate = quantity(phase.measuredCharacters * 60000 / phase.typingMs, 'typingRate');
+        summary.appendText(' · ' + t('phaseSpeed', { rate }));
+      }
       replayButton(entry, phase.sequence);
     }
     group(t('timeGroup'), [
@@ -250,7 +288,6 @@ export class AnalysisView extends ItemView {
     ]);
     group(t('cadenceGroup'), [
       [t('typingSpeed'), quantity(stats.charactersPerMinute, 'typingRate')],
-      [t('conventionalWords'), quantity(stats.conventionalWordsPerMinute, 'wordRate'), t('conventionalWordsNote')],
       [t('typingSamples'), number(stats.typingSamples)], [t('meanInterval'), number(stats.intervalMeanMs, ' ms')],
       [t('intervalDeviation'), number(stats.intervalDeviationMs, ' ms'), t('intervalDeviationNote')],
       [t('cadenceVariation'), percent(stats.intervalVariation), t('cadenceVariationNote')],
@@ -282,13 +319,12 @@ export class AnalysisView extends ItemView {
       [t('pasteShare'), percent(stats.pasteShare), t('pasteShareNote')],
       [t('pastedTextChanged'), stats.pastedTextChanged === null ? t('notMeasurable') : stats.pastedTextChanged ? t('yes') : t('no')],
       [t('cutCopy'), number(stats.cuts) + ' / ' + number(stats.copies)], [t('ime'), number(stats.compositions), t('imeNote')],
-      [t('externalEdits'), number(stats.externalEdits)],
-      [t('replacementInputs'), number(stats.replacementInputs)],
+      [t('findingExternalTitle'), number(corrections.count)],
+      [t('externalEdits'), number(stats.externalEdits - corrections.count)],
       [t('unknownEdits'), number(stats.unknownEdits), t('unknownEditsNote')], [t('importedStates'), number(stats.importedStates), t('importedStatesNote')]
     ]);
     details.createEl('p', { text: t('analysisTimingHelp', { threshold: number(stats.pauseThresholdMs / 1000) }) });
     details.createEl('p', { text: t('analysisLimits') });
-    details.createEl('p', { text: t('distributionLimits') });
     if (stats.incompleteTail) this.report.createEl('p', { text: t('incompleteAnalysis') });
     if (stats.clockRegressions) this.report.createEl('p', { text: t('clockWarning') });
     details.createEl('h3', { text: t('footnotes') });
@@ -326,15 +362,21 @@ export class AnalysisView extends ItemView {
       return note;
     };
     for (const { label, text } of notes) addFootnote(label, text);
-    if (typingLevelLabel) {
-      const note = addFootnote(typingLevelLabel, t('typingLevelNote'), writingSummary);
-      note.appendText(' ');
-      note.createEl('a', { text: 'The Typing Cat', href: 'https://thetypingcat.com/fr/test-de-frappe/1m',
+    if (timeline?.typingLevelLabel && band) {
+      const key = band.min === 0 ? 'typingLevelBelowNote' : band.max === undefined ? 'typingLevelAboveNote' : 'typingLevelNote';
+      const benchmark = t(key, {
+        level: t(band.level), min: number(band.min), max: number(band.max ?? null)
+      });
+      const note = addFootnote(timeline.typingLevelLabel, t('typingLevelExplanation', { benchmark }), writingSummary);
+      const sources = note.createDiv();
+      sources.createEl('a', { text: t('typingScaleSource'),
+        href: getLocale() === 'fr' ? 'https://thetypingcat.com/fr/test-de-frappe/1m' : 'https://thetypingcat.com/typing-speed-test/1m',
         attr: { target: '_blank', rel: 'noopener noreferrer' } });
-      note.appendText(' · ');
-      note.createEl('a', { text: 'Dhakal et al. (2018), Observations on Typing from 136 Million Keystrokes',
-        href: 'https://doi.org/10.1145/3173574.3174220', attr: { target: '_blank', rel: 'noopener noreferrer' } });
+      sources.appendText(' · ');
+      sources.createEl('a', { text: t('typingStudySource'), href: 'https://doi.org/10.1145/3173574.3174220',
+        attr: { target: '_blank', rel: 'noopener noreferrer' } });
     }
+    if (timeline) addFootnote(timeline.helpLabel, t('timelineHelp'));
   }
 
   private stopProof(): void {

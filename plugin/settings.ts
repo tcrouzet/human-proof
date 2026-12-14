@@ -52,15 +52,6 @@ export class HumanProofSettings extends PluginSettingTab {
       type: 'group',
       heading: t('timestampSettings'),
       items: [{
-        name: t('timestampMode'),
-        render: setting => {
-          setting.addDropdown(dropdown => dropdown.addOption('manual', t('timestampManual'))
-            .addOption('automatic', t('timestampAutomatic')).setValue(owner.timestampMode).onChange(mode => {
-              void owner.setTimestamping(mode === 'automatic' ? 'automatic' : 'manual', owner.timestampIntervalMinutes)
-                .catch(error => new Notice(String(error))).finally(() => this.update());
-            }));
-        }
-      }, ...(owner.timestampMode === 'automatic' ? [{
         name: t('timestampInterval'), desc: t('timestampIntervalHelp'),
         render: (setting: Setting) => {
           setting.addText(input => {
@@ -71,14 +62,14 @@ export class HumanProofSettings extends PluginSettingTab {
             input.inputEl.step = '1';
             input.inputEl.setAttribute('aria-label', t('timestampInterval'));
             input.inputEl.addEventListener('change', () => {
-              void owner.setTimestamping(owner.timestampMode, input.inputEl.valueAsNumber).catch(error => {
+              void owner.setTimestampInterval(input.inputEl.valueAsNumber).catch(error => {
                 new Notice(error instanceof Error ? error.message : String(error));
                 input.setValue(String(owner.timestampIntervalMinutes));
               });
             });
           });
         }
-      }] : [])]
+      }]
     }, {
       type: 'group',
       heading: t('replay'),

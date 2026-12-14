@@ -200,7 +200,9 @@ export class ReplayView extends ItemView {
     const pauseChanged = paused !== (this.document.state.field(pauseMarkers).size > 0);
     if (state.sequence === this.sequence && !pauseChanged && this.displayedRanges === doomed.ranges) return;
     const step = this.player!.recording.steps[state.sequence - 1];
-    const anchor = step?.changes[step.changes.length - 1]?.toAfter ?? this.player!.recording.steps[state.sequence]?.changes[0]?.fromBefore ?? 0;
+    const resume = step?.kind === 'resume' ? this.tools?.resume(step) : undefined;
+    const firstChange = Math.min(resume?.diff?.inserted[0]?.from ?? Infinity, resume?.deletions[0] ?? Infinity);
+    const anchor = Number.isFinite(firstChange) ? firstChange : step?.changes[step.changes.length - 1]?.toAfter ?? this.player!.recording.steps[state.sequence]?.changes[0]?.fromBefore ?? 0;
     const marker = state.pauseMs === null ? null : new PauseMarker(state.pauseMs, () => {
       this.player?.pause();
       this.play.focus();

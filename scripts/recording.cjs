@@ -537,7 +537,23 @@ test('Typing speed pools a short burst after a pause with timed typing before re
 
   rows.push(['+', 9000, 2, 'cdefg', [500, 500, 500, 500]], ['+', 9000, 7, 'hi', [405]]);
   const result = timelineRates(analyzeWriting(encodeRows(rows), 5000).timeline);
-  assert.deepEqual(result, { rates: [null, 144, 144, 144], samples: [144], median: 144 });
+  assert.deepEqual(result.rates, [null, 144, 144, 144]);
+  assert.deepEqual(result.samples, [144]);
+  assert.equal(result.median, 144);
+  assert.deepEqual(result.bands.map(band => band.activeMs), [0, 2500, 0, 0, 0]);
+});
+
+test('Time in copy-test bands uses actual group durations and unrounded speeds at boundaries', () => {
+  const { median, bands } = timelineRates([
+    { typed: 10, typingMs: 2000 }, { typed: 10, typingMs: 2002 }, { typed: 0, typingMs: 0 },
+    { typed: 20, typingMs: 2000 }, { typed: 20, typingMs: 2000 }
+  ]);
+  assert.deepEqual(bands.map(band => band.activeMs), [0, 0, 2002, 2000, 4000]);
+  assert.equal(median, 450);
+  const thresholds = [124, 125, 200, 300, 399, 400, 499, 500, 501];
+  const exact = timelineRates(thresholds.map(typed => ({ typed, typingMs: 60000 })));
+  assert.deepEqual(exact.bands.map(band => band.activeMs), [60000, 60000, 60000, 120000, 240000]);
+  assert.deepEqual(exact.bands.at(-1), { min: 400, max: undefined, level: 'typingLevelExpert', activeMs: 240000 });
 });
 
 test('Only keyboard-checked edits contribute to timing in mixed journals', () => {
@@ -574,6 +590,23 @@ test('Replay preserves tool text across typing, deletion, session resumes and se
   assert.deepEqual(ranges(7), [[8, 10]]);
 });
 
+test('Replay locates changes across a gap and keeps their colour when seeking', () => {
+  const { recording, toolSteps } = replayRecording(encodeRows([
+    [2, 0, 'abc DEF xyz end', 1], ['=', 100, '😀abc def xyz', 1],
+    ['+', 20, 0, '!'], ['e', 20, [[7, 'def', 'NEW']], 'insertReplacementText']
+  ]));
+  const history = new ToolHistory(recording.steps, toolSteps);
+  const resumed = sequence => { history.at(sequence); return history.resumed.map(({ from, to }) => [from, to]); };
+  assert.deepEqual(resumed(0), []);
+  assert.deepEqual(resumed(1), [[0, 2], [6, 9]]);
+  assert.deepEqual(history.resume(recording.steps[0]).deletions, [13]);
+  assert.deepEqual(resumed(2), [[1, 3], [7, 10]]);
+  assert.deepEqual(resumed(3), [[1, 3]]);
+  assert.deepEqual(history.at(3), [{ from: 7, to: 10 }]);
+  assert.deepEqual(resumed(1), [[0, 2], [6, 9]]);
+  assert.deepEqual(resumed(0), []);
+});
+
 test('French Typos punctuation is neutral in analysis and replay, including alongside a word replacement', () => {
   const rows = [[2, 0, "l'ami", 1], ['e', 10, [[1, "'", '’']]],
     ['e', 10, [[5, '', '«\u00a0']]], ['e', 10, [[7, '', '\u202f»']]],
@@ -598,6 +631,24 @@ test('French Typos punctuation is neutral in analysis and replay, including alon
   assert.equal(result.externalInserted, 5);
   const replay = replayRecording(mixed);
   assert.deepEqual(new ToolHistory(replay.recording.steps, replay.toolSteps).at(1), [{ from: 1, to: 5 }]);
+});
+
+test('French punctuation spacing stays neutral in analysis and replay, including mixed edits', () => {
+  for (const space of ['\u00a0', '\u202f']) {
+    for (const mark of ['?', ':', ';', '!']) {
+      const journal = encodeRows([[2, 0, 'a' + space, 1], ['e', 10, [[2, '', mark]]],
+        ['e', 20, [[3, '', space + mark], [3, '', 'z']], 'input.toolbox-correction']]);
+      const stats = analyzeWriting(journal, 5000);
+      assert.equal(stats.externalEdits, 1);
+      assert.equal(stats.externalInserted, 1);
+      assert.equal(stats.typingSamples, 0);
+      const { recording, toolSteps } = replayRecording(journal);
+      assert.deepEqual([...toolSteps], [2]);
+      assert.deepEqual(new ToolHistory(recording.steps, toolSteps).at(2), [{ from: 5, to: 6 }]);
+      const genuine = analyzeWriting(encodeRows([[2, 0, space, 1], ['+', 10, 1, mark]]), 5000);
+      assert.equal(genuine.typedCharacters, 1);
+    }
+  }
 });
 
 test('A paste and a one-click correction keep their text but contribute no typing speed', async t => {
@@ -635,6 +686,74 @@ test('A paste and a one-click correction keep their text but contribute no typin
   const bulk = analyzeWriting(encodeRows([[2, 0, '', 1], ['+', 100, 0, 'a'], ['t', 10, [[0, 'a', 'several words']]]]), 5000);
   assert.equal(bulk.externalEdits, 1);
   assert.equal(bulk.charactersPerMinute, null);
+});
+
+test('A large paste remains visible after deleting the selection, including in an older annotated journal', async t => {
+  const { recorder, journals } = await setup(t);
+  const article = 'Un long article. '.repeat(750);
+  const state = EditorState.create();
+  const paste = state.update({ changes: { from: 0, insert: article }, userEvent: 'input.paste.plain',
+    selection: { anchor: 0, head: article.length } });
+  recorder.observe('Note.md', paste);
+  recorder.observe('Note.md', paste.state.update({ changes: { from: 0, to: article.length } }), undefined, 'delete');
+  await recorder.flush();
+  const [{ text }] = await journals();
+  assert.deepEqual(text.trimEnd().split('\n').map(line => JSON.parse(line)[0]), [2, 'p', 'd']);
+  const saved = encodeRows([[2, 0, '', 1], ['e', 10, [[0, '', article]], 'input.paste.plain'],
+    ['e', 10, [[0, article, '']], 'delete.selection']]);
+  for (const journal of [text, saved]) {
+    const stats = analyzeWriting(journal, 5000);
+    assert.equal(stats.finalCharacters, 0);
+    assert.equal(stats.pastes, 1);
+    assert.equal(stats.pastedCharacters, article.length);
+    assert.equal(stats.deletedCharacters, article.length);
+    assert.equal(stats.externalEdits, 0);
+    assert.equal(stats.charactersPerMinute, null);
+    assert.equal(interpretWriting(stats).find(f => f.kind === 'findingLargeInsertionDeleted').sequence, 0);
+    assert.equal(replayRecording(journal).toolSteps.size, 0);
+  }
+});
+
+test('A paste deletion follows its location across edits and resumptions, distinguishing identical copies and cuts', () => {
+  const article = 'Article 😀 '.repeat(30);
+  const start = [[2, 0, article, 1], ['p', 0, [[article.length, '', article]]]];
+  const rows = [...start, ['d', 10, [[0, article, '']]], ['=', 100, 'Préface ' + article, 1]];
+  const analyze = tail => analyzeWriting(encodeRows([...rows, ...tail]), 5000);
+  assert.equal(analyze([]).largestPasteDeleted, false);
+  assert.equal(analyze([['d', 0, [[7, ' ' + article, '']]]]).largestPasteDeleted, true);
+  assert.equal(analyze([['x', 0, [[8, article, '']]], ['p', 10, [[0, '', article]]]]).largestPasteDeleted, false);
+  assert.equal(analyze([['=', 200, 'Préface ', 1]]).largestPasteDeleted, false);
+});
+
+test('Automatic line breaks replay without contributing edits, replacements or writing volume', () => {
+  const journal = encodeRows([[2, 0, 'a b', 1], ['e', 10, [[1, ' ', '\n']], 'input'],
+    ['e', 10, [[2, '', '?']]], ['e', 10, [[3, 'b', 'bc']], 'input.toolbox-correction']]);
+  const stats = analyzeWriting(journal, 5000);
+  assert.equal(stats.edits, 2);
+  assert.equal(stats.replacements, 1);
+  assert.equal(stats.insertedCharacters, 3);
+  assert.equal(stats.deletedCharacters, 1);
+  assert.equal(reconstructJournal(journal).text, 'a\n?bc');
+  assert.deepEqual(stats.corrections, { count: 1, inserted: 2, deleted: 1, firstSequence: 3 });
+  assert.equal(stats.externalEdits - stats.corrections.count, 1);
+  assert.equal(stats.typingSamples, 0);
+  assert.deepEqual([...replayRecording(journal).toolSteps], [2, 3]);
+});
+
+test('Enter and automatic line breaks with the same input annotation remain distinguishable', async t => {
+  const { recorder, journals } = await setup(t);
+  const state = EditorState.create();
+  const enter = state.update({ changes: { from: 0, insert: '\n' }, selection: { anchor: 1 }, userEvent: 'input' });
+  recorder.observe('Note.md', enter, '\n');
+  recorder.observe('Note.md', enter.state.update({ changes: { from: 1, insert: '\n' }, userEvent: 'input' }));
+  await recorder.flush();
+  const [{ text }] = await journals();
+  const stats = analyzeWriting(text, 5000);
+  assert.equal(stats.typedCharacters, 1);
+  assert.equal(stats.edits, 1);
+  assert.equal(stats.insertedCharacters, 1);
+  assert.equal(stats.timeline.at(-1).last.characters, 2);
+  assert.equal(reconstructJournal(text).text, '\n\n');
 });
 
 test('Unmatched edits are reported even when the final text is empty, while gaps and ordinary editor gestures stay separate', () => {
@@ -735,7 +854,7 @@ test('Analysis separates elapsed time, active intervals, typing speed, pauses an
   assert.deepEqual(stats.remainingOrigins, { typing: 4, paste: 5, imported: 0, composition: 0, restored: 0, external: 0, other: 0 });
   assert.equal(stats.shortInsertions, 1);
   assert.equal(stats.largeInsertions, 0);
-  assert.equal(interpretWriting(stats)[0].title, t('findingShortInsertionsTitle'));
+  assert.equal(interpretWriting(stats)[0].kind, 'findingShortInsertionsText');
 });
 
 test('Analysis does not assign a speed to zero-delay bursts, pastes or IME; revisions and imports remain distinct', () => {
@@ -758,7 +877,7 @@ test('Analysis does not assign a speed to zero-delay bursts, pastes or IME; revi
   assert.throws(() => analyzeWriting(source, 0), /invalide/);
   assert.equal(analyzeWriting(source + '["interrompu"', 5000).incompleteTail, true);
   assert.deepEqual(stats.remainingOrigins, { typing: 0, paste: 0, imported: 9, composition: 0, restored: 0, external: 0, other: 0 });
-  assert.equal(interpretWriting(stats)[0].title, t('findingUncertainTitle'));
+  assert.equal(interpretWriting(stats)[0].kind, 'findingUncertainText');
 });
 
 test('Final attribution follows paste edits, Unicode, atomic ranges and undo without inventing restored origins', () => {
@@ -769,12 +888,12 @@ test('Final attribution follows paste edits, Unicode, atomic ranges and undo wit
   assert.deepEqual(stats.remainingOrigins, { typing: 2, paste: 1, imported: 3, composition: 0, restored: 1, external: 0, other: 0 });
   assert.equal(Object.values(stats.remainingOrigins).reduce((sum, count) => sum + count, 0), stats.finalCharacters);
   assert.equal(stats.pastedTextChanged, true);
-  assert.ok(interpretWriting(stats).every(finding => finding.title !== t('findingLargeInsertionTitle')));
+  assert.ok(interpretWriting(stats).every(finding => finding.kind !== 'findingLargeInsertionText'));
   const resumed = analyzeWriting(encodeRows([...rows, ['=', 2000, 'fin', 1], ['+', 100, 3, '!']]), 5000);
   assert.deepEqual(resumed.remainingOrigins, { typing: 1, paste: 0, imported: 3, composition: 0, restored: 0, external: 0, other: 0 });
   const empty = analyzeWriting(encodeRows([...rows, ['d', 100, [[0, 'abXz😀cQ', '']]]]), 5000);
   assert.equal(Object.values(empty.remainingOrigins).reduce((sum, count) => sum + count, 0), 0);
-  assert.equal(interpretWriting(empty)[0].title, t('findingEmptyTitle'));
+  assert.deepEqual(interpretWriting(empty), []);
 });
 
 test('Internal copies, cut/paste and drag moves retain the source attribution', () => {
@@ -787,7 +906,7 @@ test('Internal copies, cut/paste and drag moves retain the source attribution', 
   assert.equal(stats.shortInsertions, 0);
   assert.equal(stats.largeInsertions, 0);
   assert.deepEqual(stats.remainingOrigins, { typing: 6, paste: 0, imported: 0, composition: 0, restored: 0, external: 0, other: 0 });
-  assert.ok(interpretWriting(stats).some(finding => finding.title === t('findingInternalReuseTitle')));
+  assert.ok(interpretWriting(stats).some(finding => finding.kind === 'findingInternalReuseText'));
 });
 
 test('Numerous short references are not combined into a large insertion finding', () => {
@@ -801,8 +920,8 @@ test('Numerous short references are not combined into a large insertion finding'
   const stats = analyzeWriting(encodeRows(rows), 5000);
   assert.equal(stats.shortInsertions, 100);
   assert.equal(stats.largeInsertions, 0);
-  assert.equal(interpretWriting(stats)[0].title, t('findingShortInsertionsTitle'));
-  assert.ok(interpretWriting(stats).every(finding => finding.title !== t('findingLargeInsertionTitle') && finding.title !== t('findingPastedTitle')));
+  assert.equal(interpretWriting(stats)[0].kind, 'findingShortInsertionsText');
+  assert.ok(interpretWriting(stats).every(finding => finding.kind !== 'findingLargeInsertionText' && finding.kind !== 'findingPastedText'));
 });
 
 test('Fragmented attribution stops at its work budget without discarding general analysis', () => {
@@ -812,16 +931,53 @@ test('Fragmented attribution stops at its work budget without discarding general
   assert.equal(stats.finalCharacters, 2200);
   assert.equal(stats.remainingOrigins, null);
   assert.equal(stats.pastedTextChanged, null);
-  assert.equal(interpretWriting(stats)[0].title, t('findingAttributionLimitedTitle'));
+  assert.deepEqual(interpretWriting(stats), [], 'No origin breakdown is reported when attribution is unavailable');
 });
 
 test('Unobserved corrections preserve the attribution of unchanged text between separate replacements', () => {
   const rows = [[2, 0, '', 1], ['+', 100, 0, 'abcd😀efgh', Array(8).fill(100)], ['=', 1000, 'abXd😀efYh', 1]];
   const stats = analyzeWriting(encodeRows(rows), 5000);
   assert.deepEqual(stats.remainingOrigins, { typing: 7, paste: 0, imported: 2, composition: 0, restored: 0, external: 0, other: 0 });
-  assert.equal(interpretWriting(stats)[0].title, t('findingTypedTitle'));
+  assert.deepEqual(stats.snapshotChanges, { compared: 1, inserted: 2, deleted: 2 });
+  assert.equal(interpretWriting(stats)[0].kind, 'findingTypedText');
   const ambiguous = analyzeWriting(encodeRows([[2, 0, '', 1], ['+', 100, 0, 'ab', [100]], ['=', 1000, 'ba', 1]]), 5000);
   assert.deepEqual(ambiguous.remainingOrigins, { typing: 1, paste: 0, imported: 1, composition: 0, restored: 0, external: 0, other: 0 });
+});
+
+test('Changes across recording gaps exclude URLs, count Unicode characters and retain partial coverage', () => {
+  const rows = [[2, 0, 'abc https://example.com/a', 1], ['=', 100, 'a😀c https://example.com/bigger', 1],
+    ['=', 200, 'a😀c https://example.com/c', 1], ['=', 300, 'x'.repeat(DOOMED_LIMITS.inputUnits), 1]];
+  const stats = analyzeWriting(encodeRows(rows), 5000);
+  assert.equal(stats.importedStates, 3);
+  assert.deepEqual(stats.snapshotChanges, { compared: 2, inserted: 1, deleted: 1 });
+  assert.equal(stats.corrections.count + stats.typedCharacters, 0);
+});
+
+test('Unfocused replacements keep their text and replay position without inventing a tool identity', async t => {
+  const { recorder, journals } = await setup(t);
+  let state = EditorState.create({ doc: 'Ils sont ici.' });
+  for (const spec of [
+    { changes: { from: 4, to: 8, insert: 'restent' } },
+    { changes: { from: 4, to: 11, insert: 'étaient' }, userEvent: 'input.toolbox-correction' },
+    { changes: { from: 11, insert: '\n' }, userEvent: 'input' }
+  ]) {
+    const transaction = state.update(spec);
+    recorder.observe('Note.md', transaction, undefined, 'unfocused');
+    state = transaction.state;
+  }
+  await recorder.flush();
+  const [{ text }] = await journals();
+  const stats = analyzeWriting(text, 5000);
+  assert.equal(stats.unfocusedEdits, 1);
+  assert.equal(stats.firstUnfocusedSequence, 1);
+  assert.deepEqual(stats.toolboxCorrections, { count: 1, inserted: 7, deleted: 7 });
+  assert.equal(stats.corrections.count, 1);
+  assert.equal(stats.typedCharacters, 0);
+  assert.deepEqual(stats.replacementExamples, [{ before: 'sont', after: 'restent', sequence: 0, resumed: false }]);
+  assert.deepEqual([...replayRecording(text).toolSteps], [1, 2]);
+  const resumed = analyzeWriting(encodeRows([[2, 0, 'Ils sont ici.', 1], ['=', 1000, 'Ils étaient ici.', 1]]), 5000);
+  assert.deepEqual(resumed.replacementExamples, [{ before: 'sont', after: 'étaient', sequence: 0, resumed: true }]);
+  assert.equal(resumed.unfocusedEdits + resumed.corrections.count, 0);
 });
 
 test('Typing before trailing whitespace extends the text, while a return to existing words is a revision', () => {

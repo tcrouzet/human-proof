@@ -15,9 +15,9 @@ Le journal suit le chemin de la note dans le dossier caché `.humanproof/` à la
 
 ## Faire dater une étape
 
-Après une séance d’écriture, ouvre **Human Proof → Jalons d’écriture** depuis le menu de la note, puis clique sur **Envoyer un jalon**. C’est le fonctionnement manuel, activé par défaut. La ligne **En attente de Bitcoin** signifie qu’OpenTimestamps a renvoyé un reçu. Human Proof le vérifie automatiquement dès que l’attestation devient disponible. La colonne **Preuve Bitcoin** affiche alors **Vérifiée**, avec la date attestée et un lien vers le bloc public.
+Par défaut, Human Proof envoie un jalon toutes les 15 minutes pour chaque note suivie que tu as modifiée. Si tu travailles sur trois notes pendant cet intervalle, chacune reçoit son propre jalon. Tu peux ajuster la fréquence dans **Réglages → Human Proof → Horodatage**. L’enregistrement fonctionne hors ligne. L’horodatage exige une connexion.
 
-Pour laisser le plugin s’en charger, choisis **Automatique** dans **Réglages → Human Proof → Horodatage**. La fréquence proposée est de 15 minutes. Si tu travailles sur trois notes suivies pendant l’intervalle, chacune est prise en compte. Une note inchangée ne déclenche aucun envoi. L’enregistrement fonctionne hors ligne. L’horodatage exige une connexion.
+Pour consulter les jalons d’une note, ouvre **Human Proof → Analyse**. Dans **Intégrité**, une coche verte devant un jalon indique que sa confirmation Bitcoin a été vérifiée. La date attestée et le lien vers le bloc figurent sur la même ligne. Un jalon envoyé qui attend sa confirmation porte la mention **En attente de confirmation sur Bitcoin**.
 
 Ces 15 minutes règlent la fréquence des tentatives. Pour une même note, le jalon suivant attend la confirmation Bitcoin du précédent. Tu peux continuer à écrire pendant ce délai. Les modifications seront incluses dans le prochain envoi réussi.
 

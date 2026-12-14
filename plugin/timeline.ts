@@ -18,13 +18,23 @@ export interface TimelineWindow {
   cutAt?: number;
 }
 
-export function typingSpeedLevel(wordsPerMinute: number) {
-  if (wordsPerMinute < 25) return 'typingLevelBeginner';
-  if (wordsPerMinute < 40) return 'typingLevelBelowAverage';
-  if (wordsPerMinute < 60) return 'typingLevelAverage';
-  if (wordsPerMinute < 80) return 'typingLevelAboveAverage';
-  if (wordsPerMinute < 100) return 'typingLevelFast';
-  return 'typingLevelExpert';
+const typingLevels = [
+  { min: 0, level: 'typingLevelBeginner' },
+  { min: 125, level: 'typingLevelBelowAverage' },
+  { min: 200, level: 'typingLevelAverage' },
+  { min: 300, level: 'typingLevelAboveAverage' },
+  { min: 400, level: 'typingLevelExpert' }
+] as const;
+
+function typingLevelIndex(charactersPerMinute: number) {
+  let index = 0;
+  while (index + 1 < typingLevels.length && charactersPerMinute >= typingLevels[index + 1].min) index++;
+  return index;
+}
+
+export function typingSpeedBand(charactersPerMinute: number) {
+  const index = typingLevelIndex(charactersPerMinute);
+  return { ...typingLevels[index], max: typingLevels[index + 1]?.min };
 }
 
 export function timelineRates(windows: readonly TimelineWindow[]) {
@@ -45,10 +55,12 @@ export function timelineRates(windows: readonly TimelineWindow[]) {
   }
   const rates: (number | null)[] = windows.map(() => null);
   const samples: number[] = [];
+  const bands = typingLevels.map(({ min }) => ({ ...typingSpeedBand(min), activeMs: 0 }));
   let index = 0;
   for (const group of groups) {
     const rate = group.typed * 60_000 / group.duration;
     samples.push(rate);
+    bands[typingLevelIndex(rate)].activeMs += group.duration;
     for (; index <= group.end; index++) {
       if (windows[index].typingMs > 0) rates[index] = rate;
     }
@@ -56,7 +68,7 @@ export function timelineRates(windows: readonly TimelineWindow[]) {
   const sorted = [...samples].sort((a, b) => a - b);
   const count = sorted.length;
   const median = count ? (sorted[Math.floor((count - 1) / 2)] + sorted[Math.floor(count / 2)]) / 2 : null;
-  return { rates, samples, median };
+  return { rates, samples, median, bands };
 }
 
 export class WritingTimeline {

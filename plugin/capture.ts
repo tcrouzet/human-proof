@@ -1,9 +1,9 @@
 import { t } from './i18n';
 import { Text, Transaction, type EditorSelection } from '@codemirror/state';
 import { HistoryStore } from './history';
-import { encodeRows, eventCodes, reconstructJournal, type Change, type JournalRow } from './journal';
+import { clipboardOrDeleteCode, encodeRows, eventCodes, plainLineBreaks, reconstructJournal, type Change, type JournalRow } from './journal';
 export { reconstructJournal } from './journal';
-export type InputAction = 'replacement' | 'paste';
+export type InputAction = 'replacement' | 'paste' | 'cut' | 'delete' | 'unfocused';
 
 interface Pending {
   record: JournalRow;
@@ -122,22 +122,31 @@ export class Recorder {
       transaction.changes.iterChanges((from, to, _fromAfter, _toAfter, inserted) => {
         changes.push([from, transaction.startState.doc.sliceString(from, to), inserted.toString()]);
       });
-      const userEvent = action === 'replacement' ? 'insertReplacementText'
-        : transaction.annotation(Transaction.remote) ? 'remote'
-        : action === 'paste' || transaction.isUserEvent('input.paste') ? 'input.paste'
-        : transaction.annotation(Transaction.userEvent);
+      let userEvent = transaction.annotation(Transaction.userEvent);
+      if (transaction.annotation(Transaction.remote)) userEvent = 'remote';
+      else if (!userEvent || userEvent === 'input' || userEvent === 'input.type' || userEvent === 'delete') {
+        if (action === 'replacement') userEvent = 'insertReplacementText';
+        else if (action === 'unfocused' && userEvent !== 'delete') userEvent = plainLineBreaks(changes) ? 'input' : 'external.unfocused';
+        else if (action === 'paste' && changes.some(change => change[2])) userEvent = 'input.paste';
+        else if ((action === 'cut' || action === 'delete') && changes.every(([from, removed, added]) => !added
+          && transaction.startState.selection.ranges.some(range => range.empty
+            ? range.from === from || range.from === from + removed.length
+            : range.from === from && range.to === from + removed.length))) {
+          userEvent = action === 'cut' ? 'delete.cut' : 'delete';
+        }
+      }
       const delay = this.delay(session);
       const ranges = transaction.startState.selection.ranges;
       const singlePoint = key !== undefined && (key.length === 1 || (key.length === 2 && key.codePointAt(0)! > 0xffff));
-      const keyboard = userEvent === 'input.type' && singlePoint && changes.length === ranges.length
+      const keyboard = (userEvent === 'input.type' || (userEvent === 'input' && key === '\n')) && singlePoint && changes.length === ranges.length
         && changes.every(([from, deleted, inserted], index) => inserted === key && from === ranges[index].from && from + deleted.length === ranges[index].to);
       if (keyboard && changes.length === 1 && changes[0][1] === '') {
         this.enqueue(session, ['+', delay, changes[0][0], changes[0][2]]);
       } else {
-        const code = userEvent === 'input.type' ? (keyboard ? 't' : undefined)
+        const code = keyboard ? 't' : userEvent === 'input.type' ? undefined
           : userEvent?.startsWith('input.type.compose.') ? 'i'
           : userEvent?.startsWith('input.complete.') ? 'a'
-          : Object.prototype.hasOwnProperty.call(eventCodes, userEvent ?? '') ? eventCodes[userEvent!] : undefined;
+          : clipboardOrDeleteCode(userEvent) ?? (Object.prototype.hasOwnProperty.call(eventCodes, userEvent ?? '') ? eventCodes[userEvent!] : undefined);
         this.enqueue(session, code ? [code, delay, changes] : userEvent ? ['e', delay, changes, userEvent] : ['e', delay, changes]);
       }
       session.doc = transaction.newDoc;
